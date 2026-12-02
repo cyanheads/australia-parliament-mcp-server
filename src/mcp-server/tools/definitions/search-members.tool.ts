@@ -16,11 +16,11 @@ import {
 
 export const searchMembersTool = tool('auparl_search_members', {
   description:
-    'Find federal parliamentarians by name, party, seat, state, house, parliament, or current service. Each name word may match a different part of the name. Use a returned PHID with auparl_get_member for a full service history.',
+    'Find federal parliamentarians by name, party, seat, state, house, parliament, or current service. Use a returned PHID with auparl_get_member for a full service history.',
   annotations,
   input: z.object({
     name: optionalField(z.string().trim()).describe(
-      'One or more name fragments, including preferred names.',
+      'One or more complete name words in any order, including preferred names.',
     ),
     house: optionalField(memberHouseSchema).describe('House of Representatives or Senate service.'),
     party: optionalField(z.string().trim()).describe('Handbook party name or abbreviation.'),
@@ -65,7 +65,7 @@ export const searchMembersTool = tool('auparl_search_members', {
     const notices = [...snapshot.notices, ...pageNotices(input.limit, input.offset, all.length)];
     if (!all.length)
       notices.push(
-        'No parliamentarians matched. Try fewer name fragments or inspect parties and electorates with auparl_list_reference.',
+        'No parliamentarians matched. Use complete name words, try fewer filters, or inspect parties and electorates with auparl_list_reference.',
       );
     return {
       rows: all.slice(input.offset, end),

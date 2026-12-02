@@ -42,29 +42,32 @@ function count(value: string | undefined): number | null {
 }
 
 function time(value: string | undefined): string | null {
-  if (value === undefined || value === 'unknown' || value === '00:00:00' || value === 'NaN:NaN:00')
-    return null;
-  if (!/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value))
-    sourceFormat('A Hansard source time is invalid.');
-  return value;
+  if (!value) return null;
+  const raw = value.trim();
+  // Historical talker labels can include the electorate before the parenthesized clock time.
+  const clock = /^\([^():]*\)\s*\(([^()]*)\):?$/.exec(raw)?.[1] ?? raw;
+  return clock !== '00:00:00' && /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(clock)
+    ? clock
+    : null;
 }
 
 function bills(node: Element): BillTag[] {
   return elements(node.children).map((bill) => {
-    const id = bill.attributes.id;
-    const url = sourceLink(bill.attributes.url);
-    if (bill.tag !== 'bill' || !id?.trim() || !url) sourceFormat('A Hansard bill tag is invalid.');
+    if (bill.tag !== 'bill') sourceFormat('A Hansard bill tag is invalid.');
+    const id = bill.attributes.id?.trim() || null;
+    const link = id ? sourceLink(bill.attributes.url) : null;
+    const url = link && !/\/billhome\/?(?:[?#]|$)/iu.test(link) ? link : null;
     return { id, title: title(bill), url };
   });
 }
 
 function uniqueBills(tags: BillTag[]): BillTag[] {
-  const byId = new Map<string, BillTag>();
+  const seen = new Map<string, BillTag>();
   for (const tag of tags) {
-    const folded = tag.id.toLowerCase();
-    if (!byId.has(folded)) byId.set(folded, tag);
+    const key = tag.id === null ? `title:${tag.title.toLowerCase()}` : `id:${tag.id.toLowerCase()}`;
+    if (!seen.has(key)) seen.set(key, tag);
   }
-  return [...byId.values()];
+  return [...seen.values()];
 }
 
 function voter(node: Element): Voter {
@@ -162,12 +165,12 @@ export function parseSitting(key: SittingKey, parsedXml: string, origXml?: strin
       const level = tag === 'major-heading' ? 'major' : 'minor';
       activeBills = [];
       const headingTitle = xmlText(node.children).trim();
-      // The historical archive uses empty minor headings as scope separators.
-      if (!headingTitle && level === 'minor') {
+      // An empty heading separates proceedings without supplying a display title.
+      if (!headingTitle) {
+        if (level === 'major') major = null;
         minor = null;
         continue;
       }
-      if (!headingTitle) sourceFormat('A Hansard major heading has an empty title.');
       const heading: Heading = {
         id,
         ordinal,

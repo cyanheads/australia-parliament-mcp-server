@@ -58,12 +58,26 @@ const insertChildren = `
       json_each(pair.value) AS voter;
 `;
 
+const sittingTriggers = `
+  CREATE TRIGGER sittings_insert AFTER INSERT ON sittings WHEN NEW.document IS NOT NULL BEGIN
+    ${insertChildren}
+  END;
+  CREATE TRIGGER sittings_update AFTER UPDATE OF document ON sittings WHEN OLD.document IS NOT NEW.document BEGIN
+    ${deleteChildren}
+    ${insertChildren}
+  END;
+  CREATE TRIGGER sittings_delete AFTER DELETE ON sittings BEGIN
+    ${deleteChildren}
+  END;
+`;
+
 /** Open the framework's leased store with day-level atomic search projections. */
 export function createSittingStore(path: string) {
   return sqliteMirrorStore({
     path,
     table: 'sittings',
     primaryKey: 'id',
+    version: 3,
     columns: {
       id: 'TEXT',
       house: 'TEXT NOT NULL',
@@ -115,17 +129,37 @@ export function createSittingStore(path: string) {
             INSERT INTO speeches_fts(speeches_fts, rowid, text, heading, speaker)
               VALUES ('delete', OLD.rowid, OLD.text, OLD.heading, OLD.speaker);
           END;
-          CREATE TRIGGER sittings_insert AFTER INSERT ON sittings WHEN NEW.document IS NOT NULL BEGIN
-            ${insertChildren}
-          END;
-          CREATE TRIGGER sittings_update AFTER UPDATE OF document ON sittings WHEN OLD.document IS NOT NEW.document BEGIN
-            ${deleteChildren}
-            ${insertChildren}
-          END;
-          CREATE TRIGGER sittings_delete AFTER DELETE ON sittings BEGIN
-            ${deleteChildren}
-          END;
+          ${sittingTriggers}
         `);
+        },
+      },
+      {
+        version: 2,
+        up(db) {
+          db.exec(`
+            CREATE INDEX sittings_newest ON sittings(date DESC, house, id);
+            CREATE INDEX speeches_browse ON speeches(sitting_id, ordinal, id)
+              WHERE lower(talk_type) IS NOT 'interjection';
+          `);
+        },
+      },
+      {
+        version: 3,
+        up(db) {
+          // Keep the bill projection but allow NULL IDs for titles carried without metadata.
+          db.exec(`
+            DROP TRIGGER sittings_insert;
+            DROP TRIGGER sittings_update;
+            DROP TRIGGER sittings_delete;
+            CREATE TABLE bills_nullable (sitting_id TEXT NOT NULL, parent_id TEXT NOT NULL, id TEXT, title TEXT NOT NULL);
+            INSERT INTO bills_nullable(sitting_id, parent_id, id, title)
+              SELECT sitting_id, parent_id, id, title FROM bills;
+            DROP TABLE bills;
+            ALTER TABLE bills_nullable RENAME TO bills;
+            CREATE INDEX bills_sitting ON bills(sitting_id);
+            CREATE INDEX bills_parent ON bills(parent_id, id);
+            ${sittingTriggers}
+          `);
         },
       },
     ],

@@ -74,6 +74,53 @@ function failure(result: ToolResult, code: number, reason: string, hint: string)
 }
 
 describe('auparl_get_sitting', () => {
+  it('returns distinct title-only bills without generic ParlInfo links', async () => {
+    const generic =
+      'http://parlinfo.aph.gov.au/parlInfo/search/display/display.w3p;query=Id:legislation/billhome/';
+    const xml = sittingXml(date).replace(
+      '</bill></bills>',
+      `</bill><bill id="" url="${generic}">Appropriation Bill (No. 1)</bill><bill>Supply Bill</bill><bill id="">SUPPLY BILL</bill></bills>`,
+    );
+    routes.set(houseFile, () => new Response(xml));
+    routes.set(originalFile, () => new Response(null, { status: 404 }));
+    const reply = await finish(runToolContract(getSittingTool, { house, date }));
+    expect(success(reply)).toMatchObject({
+      found: true,
+      outline: {
+        bills: [
+          { id: 'r1234', title: 'First Bill', url: billUrl },
+          { id: null, title: 'Appropriation Bill (No. 1)', url: null },
+          { id: null, title: 'Supply Bill', url: null },
+        ],
+      },
+    });
+    expect(contents(reply)).not.toContain(generic);
+  });
+
+  it('keeps archived website addresses and their punctuation in speech text', async () => {
+    const xml = sittingXml(date, 'senate').replace(
+      'Opening paragraph.',
+      'See <www.accesstojustice.gov.au>,</www.accesstojustice.gov.au> or <annotation><b>the handbook</b></annotation>.',
+    );
+    routes.set(senateFile, () => new Response(xml));
+    const reply = await finish(
+      runToolContract(getSittingTool, {
+        speech_id: `senate/${date}.1.3`,
+        include_text: true,
+        limit: 1,
+      }),
+    );
+    expect(success(reply)).toMatchObject({
+      found: true,
+      texts: [
+        {
+          markdown:
+            'See www.accesstojustice.gov.au, or **the handbook**.\n\nThat the bill be now read.',
+        },
+      ],
+    });
+  });
+
   it('keeps removal notices in source order among nested list items', async () => {
     const xml = sittingXml(date).replace(
       '<ul><li>First<ol><li>Nested</li></ol></li><li>Last</li></ul>',

@@ -115,11 +115,15 @@ export const divisionDetailsSchema = divisionSummarySchema.extend({
     .describe('True when the preceding question is reproduced as an excerpt.'),
 });
 
-export function divisionDetails(day: Day, division: Division, members: Snapshot) {
-  const enrich = (voter: Voter) => ({
+function enrichVoter(voter: Voter, date: string, members: Snapshot) {
+  return {
     name: voter.name,
-    ...participant(voter.term_id, voter.name, day.date, members),
-  });
+    ...participant(voter.term_id, voter.name, date, members),
+  };
+}
+
+function divisionVotes(day: Day, division: Division, members: Snapshot) {
+  const enrich = (voter: Voter) => enrichVoter(voter, day.date, members);
   const ayes = division.ayes.map(enrich);
   const noes = division.noes.map(enrich);
   const tallies = new Map<string | null, z.infer<typeof tallySchema>>();
@@ -133,6 +137,11 @@ export function divisionDetails(day: Day, division: Division, members: Snapshot)
       tallies.set(party, tally);
     }
   }
+  return { ayes, noes, party_tallies: [...tallies.values()] };
+}
+
+export function divisionDetails(day: Day, division: Division, members: Snapshot) {
+  const { ayes, noes, party_tallies } = divisionVotes(day, division, members);
   return {
     ...division,
     preceding_question_is_excerpt: division.preceding_question !== null,
@@ -143,12 +152,12 @@ export function divisionDetails(day: Day, division: Division, members: Snapshot)
     ayes,
     noes,
     pairs: division.pairs.map(
-      ([one, two]): [ReturnType<typeof enrich>, ReturnType<typeof enrich>] => [
-        enrich(one),
-        enrich(two),
+      ([one, two]): [ReturnType<typeof enrichVoter>, ReturnType<typeof enrichVoter>] => [
+        enrichVoter(one, day.date, members),
+        enrichVoter(two, day.date, members),
       ],
     ),
-    party_tallies: [...tallies.values()],
+    party_tallies,
   };
 }
 
@@ -159,8 +168,15 @@ export function divisionSummary(day: Day, division: Division, members: Snapshot)
     pairs: _pairs,
     preceding_speech_id: _id,
     preceding_question: _text,
-    preceding_question_is_excerpt: _excerpt,
     ...summary
-  } = divisionDetails(day, division, members);
-  return summary;
+  } = division;
+  const { party_tallies } = divisionVotes(day, division, members);
+  return {
+    ...summary,
+    house: day.house,
+    date: day.date,
+    url: day.url,
+    proof: day.proof,
+    party_tallies,
+  };
 }

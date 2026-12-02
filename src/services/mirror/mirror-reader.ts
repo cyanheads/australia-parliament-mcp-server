@@ -1,7 +1,7 @@
 /** Transactional Hansard searches and member activity totals. */
 import { randomUUID } from 'node:crypto';
-import { serviceUnavailable, validationError } from '@cyanheads/mcp-ts-core/errors';
-import type { Mirror, SqliteHandle, SqlValue } from '@cyanheads/mcp-ts-core/mirror';
+import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import type { Mirror, SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
 import {
   COVERAGE_START,
@@ -19,6 +19,13 @@ import {
   speechSummary,
   speechSummarySchema,
 } from '../proceedings.js';
+import {
+  browseSource,
+  type Filter,
+  type MirrorPageQuery,
+  type PartyPeriod,
+} from './mirror-page.js';
+import type { MirrorReadProcess } from './mirror-read-process.js';
 import { compileSpeechQuery, speechExcerpt } from './speech-query.js';
 
 /** Search result speech summary with full text or marked excerpt. */
@@ -102,8 +109,8 @@ export interface SearchSpeechesInput extends Omit<SearchDivisionsInput, 'member'
   venue?: NonNullable<Venue> | undefined;
 }
 
-type Filter = [sql: string, ...params: SqlValue[]];
 const baseRow = SittingDaySchema.pick({ house: true, date: true, url: true, proof: true });
+const storedSpeech = SpeechSchema.omit({ text: true });
 const scalarCount = z.object({ total: z.number() });
 const activityRow = scalarCount.extend({
   first: z.string().nullable(),
@@ -201,32 +208,30 @@ function finishPage<Row>(
   };
 }
 
-function pageRows(
-  db: SqliteHandle,
+function pageQuery(
   source: string,
   filters: Filter[],
   fields: string,
   order: string,
   input: SearchDivisionsInput,
-  fieldParams: SqlValue[] = [],
-) {
+  fieldParams: (string | number)[] = [],
+): MirrorPageQuery {
   const { sql, params } = where(filters);
   const relation = `FROM ${source} ${sql}`;
-  return db.transaction(() => {
-    const { total } = scalarCount.parse(
-      db.prepare(`SELECT count(*) AS total ${relation}`).get(...params),
-    );
-    const rows =
-      total <= input.offset
-        ? []
-        : db
-            .prepare(`
+  return {
+    count: [`SELECT count(*) AS total ${relation}`, ...params],
+    page: [
+      `
       SELECT ${fields} ${relation}
       ORDER BY ${order} s.date DESC, s.house, p.ordinal, p.id LIMIT ? OFFSET ?
-    `)
-            .all(...fieldParams, ...params, Math.min(input.limit, 100), input.offset);
-    return { rows, total };
-  });
+    `,
+      ...fieldParams,
+      ...params,
+      Math.min(input.limit, 100),
+      input.offset,
+    ],
+    offset: input.offset,
+  };
 }
 
 function advanceDay(date: string): string {
@@ -235,55 +240,45 @@ function advanceDay(date: string): string {
   return day.toISOString().slice(0, 10);
 }
 
-const partyProjections = new WeakMap<SqliteHandle, MemberSnapshot>();
+const partyProjections = new WeakMap<MemberSnapshot, PartyPeriod[]>();
 
-function projectParties(db: SqliteHandle, members: MemberSnapshot) {
-  if (partyProjections.get(db) === members) return;
-  db.transaction(() => {
-    db.exec(`CREATE TEMP TABLE IF NOT EXISTS term_parties (
-      term_id TEXT NOT NULL, starts TEXT NOT NULL, end_exclusive TEXT, party TEXT NOT NULL,
-      PRIMARY KEY (term_id, starts)
-    ); DELETE FROM temp.term_parties;`);
-    const write = db.prepare('INSERT INTO temp.term_parties VALUES (?, ?, ?, ?)');
-    for (const term of members.terms) {
-      const identity = members.identityForTerm(term.id);
-      const dates = new Set([COVERAGE_START]);
-      for (const period of [term, ...(members.history(term.id)?.party_service ?? [])]) {
-        if (period.from && period.from > COVERAGE_START) dates.add(period.from);
-        if (period.until && period.until >= COVERAGE_START && period.until < '9999-12-31') {
-          dates.add(advanceDay(period.until));
-        }
-      }
-      const starts = [...dates].sort();
-      for (const [index, start] of starts.entries()) {
-        const { party } = members.partyAtDate(identity, start);
-        if (party) write.run(term.id, start, starts[index + 1] ?? null, fold(party));
+function projectParties(members: MemberSnapshot) {
+  const cached = partyProjections.get(members);
+  if (cached) return cached;
+  const periods: PartyPeriod[] = [];
+  for (const term of members.terms) {
+    const identity = members.identityForTerm(term.id);
+    const dates = new Set([COVERAGE_START]);
+    for (const period of [term, ...(members.history(term.id)?.party_service ?? [])]) {
+      if (period.from && period.from > COVERAGE_START) dates.add(period.from);
+      if (period.until && period.until >= COVERAGE_START && period.until < '9999-12-31') {
+        dates.add(advanceDay(period.until));
       }
     }
-  });
-  partyProjections.set(db, members);
+    const starts = [...dates].sort();
+    for (const [index, start] of starts.entries()) {
+      const { party } = members.partyAtDate(identity, start);
+      if (party) periods.push([term.id, start, starts[index + 1] ?? null, fold(party)]);
+    }
+  }
+  partyProjections.set(members, periods);
+  return periods;
 }
 
-/** Count indexed House sittings without an established venue split. */
-export function unknownVenueDays(db: SqliteHandle, from?: string, until?: string): number {
+function unknownVenueQuery(from?: string, until?: string): Filter {
   const conditions: Filter[] = [
     ...dayFilters({ house: 'representatives', from, until, offset: 0, limit: 1 }),
     ['s.url IS NOT NULL'],
     ['s.venue_known = 0'],
   ];
   const { sql, params } = where(conditions);
-  return scalarCount.parse(
-    db.prepare(`SELECT count(*) AS total FROM sittings AS s ${sql}`).get(...params),
-  ).total;
+  return [`SELECT count(*) AS total FROM sittings AS s ${sql}`, ...params];
 }
 
-async function readyHandle(mirror: Mirror): Promise<SqliteHandle> {
-  if (!(await mirror.ready())) {
-    throw serviceUnavailable('The Hansard mirror is still initializing.', {
-      reason: 'mirror_initializing',
-    });
-  }
-  return mirror.raw();
+/** Count indexed House sittings without an established venue split. */
+export function unknownVenueDays(db: SqliteHandle): number {
+  const [sql, ...params] = unknownVenueQuery();
+  return scalarCount.parse(db.prepare(sql).get(...params)).total;
 }
 
 const divisionRow = z
@@ -302,9 +297,10 @@ const asDay = (row: z.infer<typeof divisionRow>) => ({
 
 /** Execute a filtered FTS or browse search against the committed mirror. */
 export async function searchSpeeches(
-  mirror: Mirror,
+  reader: MirrorReadProcess,
   input: SearchSpeechesInput,
   members: MemberSnapshot,
+  signal?: AbortSignal,
 ) {
   if (input.venue && input.house === 'senate') {
     throw validationError('A House venue cannot be combined with the Senate.', {
@@ -315,7 +311,6 @@ export async function searchSpeeches(
     throw validationError('Relevance ordering requires a text query.', { reason: 'invalid_query' });
   }
   const match = input.query === undefined ? undefined : compileSpeechQuery(input.query);
-  const db = await readyHandle(mirror);
   const notices = pageNotices(input);
   const filters = proceedingFilters(input);
   if (input.venue) {
@@ -326,6 +321,7 @@ export async function searchSpeeches(
   if (input.speaker !== undefined) {
     const member = members.resolveMember(input.speaker);
     if (!member) {
+      await reader.read(null, signal);
       notices.push(
         'No member matched the speaker. Use auparl_search_members to find a name or ID.',
       );
@@ -337,7 +333,6 @@ export async function searchSpeeches(
     ]);
   }
   if (input.party) {
-    projectParties(db, members);
     const names = members.canonicalParty(input.party).map(fold);
     filters.push([
       `EXISTS (SELECT 1 FROM temp.term_parties AS t WHERE t.term_id = p.term_id
@@ -351,20 +346,21 @@ export async function searchSpeeches(
   const highlight = match && !input.include_full_text;
   const source = match
     ? 'speeches_fts JOIN speeches AS p ON p.rowid = speeches_fts.rowid JOIN sittings AS s ON s.id = p.sitting_id'
-    : 'speeches AS p JOIN sittings AS s ON s.id = p.sitting_id';
+    : input.speaker
+      ? 'speeches AS p JOIN sittings AS s ON s.id = p.sitting_id'
+      : browseSource('speeches', !input.talk_type);
   const fields = `${selectDay}, p.document, p.text, ${highlight ? 'highlight(speeches_fts, 0, ?, ?)' : 'NULL'} AS marked`;
-  const { rows, total, unknown } = db.transaction(() => ({
-    ...pageRows(
-      db,
-      source,
-      filters,
-      fields,
-      input.order === 'relevance' ? 'bm25(speeches_fts), ' : '',
-      input,
-      highlight ? [marker, ''] : [],
-    ),
-    unknown: input.venue ? unknownVenueDays(db, input.from, input.until) : 0,
-  }));
+  const query = pageQuery(
+    source,
+    filters,
+    fields,
+    input.order === 'relevance' ? 'bm25(speeches_fts), ' : '',
+    input,
+    highlight ? [marker, ''] : [],
+  );
+  if (input.venue) query.unknownVenue = unknownVenueQuery(input.from, input.until);
+  if (input.party) query.parties = projectParties(members);
+  const { rows, total, unknown } = await reader.read(query, signal);
   if (unknown > 0)
     notices.push(
       `The venue filter omitted ${unknown} indexed House sitting days with an unknown venue split.`,
@@ -373,7 +369,7 @@ export async function searchSpeeches(
     input,
     rows.map((raw) => {
       const row = speechRow.parse(raw);
-      const speech = SpeechSchema.omit({ text: true }).parse(JSON.parse(row.document));
+      const speech = storedSpeech.parse(JSON.parse(row.document));
       const complete = { ...speech, text: row.text };
       return {
         ...speechSummary(asDay(row), complete, members),
@@ -389,14 +385,15 @@ export async function searchSpeeches(
 
 /** Execute division search and classify a selected member's participation. */
 export async function searchDivisions(
-  mirror: Mirror,
+  reader: MirrorReadProcess,
   input: SearchDivisionsInput,
   members: MemberSnapshot,
+  signal?: AbortSignal,
 ) {
-  const db = await readyHandle(mirror);
   const notices = pageNotices(input);
   const member = input.member === undefined ? undefined : members.resolveMember(input.member);
   if (input.member !== undefined && !member) {
+    await reader.read(null, signal);
     notices.push(
       'No member matched that name or ID. Use auparl_search_members to find the member.',
     );
@@ -404,14 +401,14 @@ export async function searchDivisions(
   }
   const terms = new Set(member ? identities(member, members, true) : []);
   const filters = proceedingFilters(input);
-  const { rows, total } = pageRows(
-    db,
-    'divisions AS p JOIN sittings AS s ON s.id = p.sitting_id',
+  const query = pageQuery(
+    browseSource('divisions', false),
     filters,
     `${selectDay}, p.document`,
     '',
     input,
   );
+  const { rows, total } = await reader.read(query, signal);
   let unknownService = false;
   const results = rows.map((raw) => {
     const row = divisionRow.parse(raw);

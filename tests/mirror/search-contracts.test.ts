@@ -1,15 +1,31 @@
 /** @fileoverview Public search and member-activity contracts on the real indexed corpus. */
+import { ChildProcess, spawn } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getMemberTool } from '@/mcp-server/tools/definitions/get-member.tool.js';
 import { searchDivisionsTool } from '@/mcp-server/tools/definitions/search-divisions.tool.js';
 import { searchSpeechesTool } from '@/mcp-server/tools/definitions/search-speeches.tool.js';
 import { handbookUrl } from '../fixtures/parliament-sources.js';
-import { dayUrl } from '../hansard/fixtures.js';
-import { earlyHouse, lateHouse, senateDay, setupArchive } from './archive-setup.js';
+import { dayUrl, sittingXml } from '../hansard/fixtures.js';
+import { earlyHouse, lateHouse, parsedHouse, senateDay, setupArchive } from './archive-setup.js';
 
 type ContractResult = Awaited<ReturnType<typeof runToolContract>>;
+
+vi.mock('node:child_process', { spy: true });
+
+function stalledRead() {
+  const child = Object.defineProperties(new ChildProcess(), {
+    stdin: { value: new PassThrough() },
+    stdout: { value: new PassThrough() },
+  });
+  const kill = vi.spyOn(child, 'kill').mockImplementation(() => {
+    child.emit('close', null, 'SIGKILL');
+    return true;
+  });
+  return { child, kill };
+}
 
 function contentText(result: ContractResult) {
   return result.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
@@ -89,6 +105,117 @@ describe('parliament mirror tool contracts', () => {
     const conjunction = await runToolContract(searchSpeechesTool, { query: 'clean missing' });
     roundTrip(conjunction);
     expect(conjunction.structuredContent).toMatchObject({ rows: [], total: 0, next_offset: null });
+  });
+
+  it('shares SQLite read slots across both tools and recovers after cancellation', async () => {
+    await archive.mirror.runSync({ mode: 'init' });
+    const cancel = new AbortController();
+    const speechRead = stalledRead();
+    const divisionRead = stalledRead();
+    let twoStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      twoStarted = resolve;
+    });
+    const start = vi
+      .mocked(spawn)
+      .mockReturnValueOnce(speechRead.child)
+      .mockImplementationOnce(() => {
+        twoStarted();
+        return divisionRead.child;
+      });
+    const first = runToolContract(searchSpeechesTool, {}, { context: { signal: cancel.signal } });
+    const second = runToolContract(searchDivisionsTool, {}, { context: { signal: cancel.signal } });
+    try {
+      await Promise.race([
+        started,
+        first.then(() => {
+          throw new Error('Search returned without a read process');
+        }),
+      ]);
+      for (const tool of [searchSpeechesTool, searchDivisionsTool]) {
+        const busy = await runToolContract(tool, {});
+        assertError(busy, JsonRpcErrorCode.ServiceUnavailable, 'mirror_busy');
+        expect(busy.structuredContent).toMatchObject({ error: { data: { retryable: true } } });
+      }
+      expect(start).toHaveBeenCalledTimes(2);
+    } finally {
+      cancel.abort();
+      await Promise.allSettled([first, second]);
+    }
+    expect(speechRead.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(divisionRead.kill).toHaveBeenCalledWith('SIGKILL');
+    for (const cancelled of await Promise.all([first, second]))
+      assertError(cancelled, JsonRpcErrorCode.RequestCancelled);
+    roundTrip(await runToolContract(searchDivisionsTool, {}));
+  });
+
+  it.each([searchSpeechesTool, searchDivisionsTool])(
+    'times out stalled SQLite reads for $name',
+    async (tool) => {
+      await archive.mirror.runSync({ mode: 'init' });
+      // Warm the request's real snapshot before the read deadline timer is faked.
+      roundTrip(await runToolContract(searchSpeechesTool, {}));
+      const stalled = stalledRead();
+      let onSpawn: () => void = () => {};
+      const spawned = new Promise<void>((resolve) => {
+        onSpawn = resolve;
+      });
+      vi.mocked(spawn).mockImplementationOnce(() => {
+        onSpawn();
+        return stalled.child;
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = runToolContract(tool, {});
+        await spawned;
+        await vi.runAllTimersAsync();
+        const result = await pending;
+        assertError(result, JsonRpcErrorCode.Timeout, 'mirror_timeout');
+        expect(result.structuredContent).toMatchObject({ error: { data: { retryable: true } } });
+        expect(stalled.kill).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+      roundTrip(await runToolContract(tool, {}));
+    },
+  );
+
+  it('finds distinct title-only bill tags on speeches and divisions', async () => {
+    const xml = sittingXml(earlyHouse)
+      .replace(
+        '</bill></bills>',
+        '</bill><bill id="">Supply Bill</bill><bill>Second Supply Bill</bill></bills>',
+      )
+      .replace('>Division Bill</bill>', '>Division Bill</bill><bill>Emergency Supply Bill</bill>');
+    archive.routes.set(`${parsedHouse}${earlyHouse}.xml`, () => new Response(xml));
+    await archive.mirror.runSync({ mode: 'init' });
+    for (const [bill, total, offset, limit] of [
+      ['Second Supply', 1, 0, 1000],
+      ['Second Supply', 1, 2, 1],
+      ['Unrelated Title', 0, 0, 1],
+    ] as const) {
+      const result = await runToolContract(searchSpeechesTool, { bill, offset, limit });
+      roundTrip(result);
+      expect(result.structuredContent).toMatchObject({
+        total,
+        next_offset: null,
+        rows: total && !offset ? [{ id: `representatives/${earlyHouse}.1.1` }] : [],
+      });
+      if (limit > 100)
+        expect(contentText(result)).toContain('This page is limited to 100 records.');
+      if (offset) expect(contentText(result)).toContain('Offset 2 is past the last record.');
+    }
+    const division = await runToolContract(searchDivisionsTool, { bill: 'Emergency Supply' });
+    roundTrip(division);
+    expect(division.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ date: earlyHouse, number: 9 }],
+    });
+    const invalid = await runToolContract(searchSpeechesTool, {
+      bill: 'Second Supply',
+      offset: -1,
+    });
+    assertError(invalid, JsonRpcErrorCode.InvalidParams);
   });
 
   it('applies historical party, speaker and bill filters before paging', async () => {

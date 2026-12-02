@@ -1,6 +1,8 @@
 /** @fileoverview Lease, restart, conditional refresh and archive reconciliation against SQLite. */
+import { statfs } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { getMembersService } from '@/services/members/members-service.js';
 import { initMirrorService } from '@/services/mirror/mirror-service.js';
@@ -17,6 +19,8 @@ import {
   setupArchive,
 } from './archive-setup.js';
 
+vi.mock('node:fs/promises', { spy: true });
+
 const earlyKey = { house: 'representatives', date: earlyHouse } as const;
 const lateKey = { house: 'representatives', date: lateHouse } as const;
 const earlyFile = `${parsedHouse}${earlyHouse}.xml`;
@@ -25,6 +29,35 @@ const senateFile = `${parsedSenate}${senateDay}.xml`;
 const changed = '2024-06-07 11:20';
 
 describe('Hansard mirror lifecycle', () => {
+  it('requires 12 GiB free before requesting the archive for an empty import', async () => {
+    const archive = await setupArchive();
+    try {
+      const disk = await statfs(dirname(archive.path));
+      const blockSizeBytes = 4096;
+      const blocksPerGiB = 1024 ** 3 / blockSizeBytes;
+      vi.mocked(statfs).mockResolvedValueOnce({
+        ...disk,
+        bsize: blockSizeBytes,
+        bavail: 6 * blocksPerGiB,
+      });
+
+      await expect(archive.mirror.runSync({ mode: 'init' })).rejects.toMatchObject({
+        message: expect.stringContaining('12 GiB'),
+        data: { reason: 'mirror_insufficient_disk' },
+      });
+      expect(archive.requests).toEqual([]);
+
+      vi.mocked(statfs).mockResolvedValueOnce({
+        ...disk,
+        bsize: blockSizeBytes,
+        bavail: 12 * blocksPerGiB,
+      });
+      await expect(archive.mirror.runSync({ mode: 'init' })).resolves.toMatchObject({ total: 3 });
+    } finally {
+      await archive.close();
+    }
+  });
+
   it.each([
     [404, '', 'original_upstream_unavailable'],
     [200, '<body>Archive unavailable</body>', 'original_upstream_format'],

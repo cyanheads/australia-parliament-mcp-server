@@ -7,15 +7,15 @@
     "email": "casey@caseyjhand.com",
     "url": "https://caseyjhand.com"
   },
-  "homepage": "https://github.com/cyanheads/australia-parliament-mcp-server",
+  "homepage": "https://github.com/cyanheads/australia-parliament-mcp-server#readme",
   "repository": "https://github.com/cyanheads/australia-parliament-mcp-server",
   "license": "Apache-2.0",
   "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "bun", "cyanheads", "australia", "parliament", "hansard", "divisions", "parliamentary-votes"],
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "australia-parliament-mcp-server",
-    "shortDescription": "Search Australian Hansard, divisions, and parliamentarians.",
-    "longDescription": "Search Australian federal Hansard, read divisions and votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
+    "shortDescription": "Search Australian federal Hansard, read divisions and votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Read House and Senate Hansard from February 2006 onward, including speeches, recorded votes and pairs. Find federal parliamentarians by name and look up their official service histories in the Parliamentary Handbook. The live tools need no API key. Initialize a local SQLite mirror to search across sitting days by text, speaker, bill or voter.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": ["Read"],

@@ -1,4 +1,5 @@
 /** @fileoverview Daily Handbook and OpenAustralia cache shared by serving and sync. */
+import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -18,6 +19,22 @@ const oa = 'https://data.openaustralia.org.au/members/';
 const crosswalk =
   'https://raw.githubusercontent.com/openaustralia/openaustralia-parser/master/data/people.csv';
 
+const refreshTimeoutMs = 120_000;
+// Observed individuals data is about 7 MB and 1,900 rows. Allow growth across all seven collections.
+const collectionLimits = { pages: 128, bytes: 64 * 1024 * 1024, rows: 50_000 };
+const collectionEnvelope = z.object({
+  value: z.array(z.unknown()),
+  '@odata.nextLink': z.string().min(1).optional(),
+});
+type CollectionIntake = typeof collectionLimits;
+
+function collectionLimit(): never {
+  throw serviceUnavailable('The Handbook collections exceeded the member refresh intake limit.', {
+    reason: 'upstream_format',
+    retryable: false,
+  });
+}
+
 function refreshDay(now: Date): string {
   // Start the refresh day at 03:00 UTC, after the observed Handbook refresh.
   return new Date(now.getTime() - 3 * 60 * 60 * 1_000).toISOString().slice(0, 10);
@@ -36,16 +53,15 @@ async function collection<T extends z.ZodType>(
   entity: keyof typeof handbookEntities,
   schema: T,
   signal: AbortSignal,
+  intake: CollectionIntake,
 ): Promise<z.output<T>[]> {
   const first = new URL(entity, handbook);
-  const envelope = z.object({
-    value: z.array(schema),
-    '@odata.nextLink': z.string().min(1).optional(),
-  });
+  const pageRows = z.array(schema);
   const rows: z.output<T>[] = [];
   const visited = new Set<string>();
   let url: URL | undefined = first;
   while (url) {
+    signal.throwIfAborted();
     if (
       url.origin !== first.origin ||
       url.pathname !== first.pathname ||
@@ -57,8 +73,15 @@ async function collection<T extends z.ZodType>(
       throw new Error('Unexpected Handbook continuation URL');
     }
     visited.add(url.href);
-    const page = envelope.parse(JSON.parse(await body(url.href, signal)));
-    rows.push(...page.value);
+    if (++intake.pages > collectionLimits.pages) collectionLimit();
+    const text = await body(url.href, signal);
+    signal.throwIfAborted();
+    intake.bytes += Buffer.byteLength(text);
+    if (intake.bytes > collectionLimits.bytes) collectionLimit();
+    const page = collectionEnvelope.parse(JSON.parse(text));
+    intake.rows += page.value.length;
+    if (intake.rows > collectionLimits.rows) collectionLimit();
+    for (const row of pageRows.parse(page.value)) rows.push(row);
     const next: string | undefined = page['@odata.nextLink'];
     url = next === undefined ? undefined : new URL(next, url);
   }
@@ -68,6 +91,7 @@ async function collection<T extends z.ZodType>(
 
 async function loadSources(day: string, signal: AbortSignal): Promise<MemberData> {
   const e = handbookEntities;
+  const intake: CollectionIntake = { pages: 0, bytes: 0, rows: 0 };
   const [
     individuals,
     ministryrecords,
@@ -82,19 +106,20 @@ async function loadSources(day: string, signal: AbortSignal): Promise<MemberData
     senators,
     csv,
   ] = await Promise.all([
-    collection('individuals', e.individuals, signal),
-    collection('ministryrecords', e.ministryrecords, signal),
-    collection('shadowministryrecords', e.shadowministryrecords, signal),
-    collection('parties', e.parties, signal),
-    collection('electorates', e.electorates, signal),
-    collection('states', e.states, signal),
-    collection('parliaments', e.parliaments, signal),
+    collection('individuals', e.individuals, signal, intake),
+    collection('ministryrecords', e.ministryrecords, signal, intake),
+    collection('shadowministryrecords', e.shadowministryrecords, signal, intake),
+    collection('parties', e.parties, signal, intake),
+    collection('electorates', e.electorates, signal, intake),
+    collection('states', e.states, signal, intake),
+    collection('parliaments', e.parliaments, signal, intake),
     body(`${handbook}endpointservice`, signal),
     body(`${oa}people.xml`, signal),
     body(`${oa}representatives.xml`, signal),
     body(`${oa}senators.xml`, signal),
     body(crosswalk, signal),
   ]);
+  signal.throwIfAborted();
   const openAustralia = parseOpenAustralia({ people, representatives, senators, csv });
   const upstream = endpointServiceSchema.parse(JSON.parse(endpoint));
   return memberDataSchema.parse({
@@ -182,40 +207,58 @@ export class MembersService {
   }
 
   async #load(day: string, controller: AbortController): Promise<MemberSnapshot> {
-    const signal = controller.signal;
-    await this.#readCache(signal);
-    if (this.#cached && this.#cached.data.refresh_day >= day) return this.#cached.snapshot;
-    let data: MemberData;
-    let snapshot: MemberSnapshot;
+    const startedAt = performance.now();
+    const deadline = new AbortController();
+    const deadlineError = serviceUnavailable('The member source refresh exceeded its deadline.', {
+      reason: 'upstream_unavailable',
+      retryable: true,
+    });
+    const timer = setTimeout(() => deadline.abort(deadlineError), refreshTimeoutMs);
+    const signal = AbortSignal.any([controller.signal, deadline.signal]);
     try {
-      data = await loadSources(day, signal);
-      snapshot = new MemberSnapshot(data);
-    } catch (error) {
+      await this.#readCache(signal);
       signal.throwIfAborted();
+      if (this.#cached && this.#cached.data.refresh_day >= day) return this.#cached.snapshot;
+      let data: MemberData;
+      let snapshot: MemberSnapshot;
+      try {
+        data = await loadSources(day, signal);
+        snapshot = new MemberSnapshot(data);
+        // Synchronous parsing can finish before the overdue timer callback runs.
+        if (performance.now() - startedAt >= refreshTimeoutMs) deadline.abort(deadlineError);
+        signal.throwIfAborted();
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof McpError) throw error;
+        throw serviceUnavailable(
+          'A parliamentary member source returned data in an unexpected format.',
+          { reason: 'upstream_format', retryable: false },
+          { cause: error },
+        );
+      }
+      try {
+        await this.#replaceCache(data, signal);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!(error instanceof Error && 'code' in error)) throw error;
+        snapshot = new MemberSnapshot(data, [
+          'The member snapshot was refreshed but could not be written to the cache directory.',
+        ]);
+      }
+      this.#cached = { data, snapshot };
+      return snapshot;
+    } catch (error) {
+      controller.signal.throwIfAborted();
       controller.abort(error);
-      if (this.#cached) {
+      if (error instanceof McpError && this.#cached) {
         return new MemberSnapshot(this.#cached.data, [
           'Member sources could not be refreshed. The last verified snapshot is in use.',
         ]);
       }
-      if (error instanceof McpError) throw error;
-      throw serviceUnavailable(
-        'A parliamentary member source returned data in an unexpected format.',
-        { reason: 'upstream_format', retryable: false },
-        { cause: error },
-      );
+      throw error;
+    } finally {
+      clearTimeout(timer);
     }
-    try {
-      await this.#replaceCache(data, signal);
-    } catch (error) {
-      signal.throwIfAborted();
-      if (!(error instanceof Error && 'code' in error)) throw error;
-      snapshot = new MemberSnapshot(data, [
-        'The member snapshot was refreshed but could not be written to the cache directory.',
-      ]);
-    }
-    this.#cached = { data, snapshot };
-    return snapshot;
   }
 
   /** Reuse the day's snapshot and coalesce refreshes without coupling caller cancellation. */

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { DateSchema, HouseSchema, SittingDaySchema, type SittingKey } from '../hansard/types.js';
 import type { PersonIdentity } from '../members/member-types.js';
 import type { MemberSnapshot } from '../members/members-service.js';
+import { createMirrorReadProcess } from './mirror-read-process.js';
 import {
   memberStats,
   type SearchDivisionsInput,
@@ -18,15 +19,17 @@ import {
 import { createSittingStore } from './sitting-store.js';
 import { syncSittings } from './sync-sittings.js';
 
-const minimumInitialFreeBytes = 5 * 1024 ** 3;
+const minimumInitialFreeGiB = 12;
 const syncDeadlineMs = 2 * 60 * 60 * 1000;
 const failureRows = z.array(z.object({ house: HouseSchema, date: DateSchema, reason: z.string() }));
 const latestRows = z.array(
   z.object({ house: HouseSchema, attempted: DateSchema, loaded: DateSchema.nullable() }),
 );
+const documentRow = z.object({ document: z.string().nullable() }).optional();
 
 function createMirrorService(path: string) {
   const store = createSittingStore(path);
+  const reader = createMirrorReadProcess(path);
   const mirror = defineMirror({
     name: 'hansard',
     store,
@@ -84,9 +87,9 @@ function createMirrorService(path: string) {
       }
       if (options.mode === 'init' && syncState.status === 'pending') {
         const disk = await statfs(dirname(resolve(path)));
-        if (disk.bavail * disk.bsize < minimumInitialFreeBytes) {
+        if (disk.bavail * disk.bsize < minimumInitialFreeGiB * 1024 ** 3) {
           throw configurationError(
-            'The initial Hansard import requires 5 GiB of free disk space for the corpus, search index and WAL.',
+            `The initial Hansard import requires ${minimumInitialFreeGiB} GiB of free disk space for the corpus, search index and WAL.`,
             {
               reason: 'mirror_insufficient_disk',
             },
@@ -109,20 +112,22 @@ function createMirrorService(path: string) {
     /** Read any committed day, including days already imported during init. */
     async lookup({ house, date }: SittingKey) {
       const db = await mirror.raw();
-      const row = z
-        .object({ document: z.string().nullable() })
-        .optional()
-        .parse(db.prepare('SELECT document FROM sittings WHERE id = ?').get(`${house}/${date}`));
+      const row = documentRow.parse(
+        db.prepare('SELECT document FROM sittings WHERE id = ?').get(`${house}/${date}`),
+      );
       return row?.document ? SittingDaySchema.parse(JSON.parse(row.document)) : undefined;
     },
-    searchSpeeches: (input: SearchSpeechesInput, members: MemberSnapshot) =>
-      searchSpeeches(mirror, input, members),
-    searchDivisions: (input: SearchDivisionsInput, members: MemberSnapshot) =>
-      searchDivisions(mirror, input, members),
+    searchSpeeches: (input: SearchSpeechesInput, members: MemberSnapshot, signal?: AbortSignal) =>
+      searchSpeeches(reader, input, members, signal),
+    searchDivisions: (input: SearchDivisionsInput, members: MemberSnapshot, signal?: AbortSignal) =>
+      searchDivisions(reader, input, members, signal),
     memberStats: (identity: PersonIdentity, members: MemberSnapshot) =>
       memberStats(mirror, identity, members),
     ready: () => mirror.ready(),
-    close: () => mirror.close(),
+    async close() {
+      await reader.close();
+      await mirror.close();
+    },
   };
 }
 

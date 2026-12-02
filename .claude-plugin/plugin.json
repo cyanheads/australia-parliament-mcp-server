@@ -8,16 +8,32 @@
     "email": "casey@caseyjhand.com",
     "url": "https://caseyjhand.com"
   },
-  "homepage": "https://github.com/cyanheads/australia-parliament-mcp-server",
+  "homepage": "https://github.com/cyanheads/australia-parliament-mcp-server#readme",
   "repository": "https://github.com/cyanheads/australia-parliament-mcp-server",
   "license": "Apache-2.0",
   "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "bun", "cyanheads", "australia", "parliament", "hansard", "divisions", "parliamentary-votes"],
+  "userConfig": {
+    "mirror_enabled": {
+      "type": "string",
+      "title": "Enable Hansard mirror",
+      "description": "Set true to enable cross-sitting searches after initializing a local mirror separately.",
+      "default": "false"
+    },
+    "mirror_path": {
+      "type": "string",
+      "title": "Hansard mirror path",
+      "description": "Absolute path to the writable, initialized SQLite file. Required when the mirror is enabled.",
+      "default": ""
+    }
+  },
   "mcpServers": {
     "australia-parliament-mcp-server": {
       "command": "npx",
       "args": ["-y", "@cyanheads/australia-parliament-mcp-server"],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "AUPARL_MIRROR_ENABLED": "${user_config.mirror_enabled}",
+        "AUPARL_MIRROR_PATH": "${user_config.mirror_path}"
       }
     }
   }

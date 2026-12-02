@@ -43,6 +43,22 @@ export const searchDivisionsTool = tool('auparl_search_divisions', {
   }),
   errors: [
     {
+      reason: 'mirror_busy',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      thrownBy: 'service',
+      retryable: true,
+      when: 'The Hansard mirror is handling other reads or an update holds a SQLite lock.',
+      recovery: 'Wait briefly, then retry the same search.',
+    },
+    {
+      reason: 'mirror_timeout',
+      code: JsonRpcErrorCode.Timeout,
+      thrownBy: 'service',
+      retryable: true,
+      when: 'The Hansard search exceeds its execution deadline.',
+      recovery: 'Try a narrower date range or retry after current reads finish.',
+    },
+    {
       reason: 'mirror_disabled',
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'Indexed searches are unavailable because the Hansard mirror is disabled.',
@@ -96,6 +112,7 @@ export const searchDivisionsTool = tool('auparl_search_divisions', {
     const page = await mirror.searchDivisions(
       { ...input, limit: Math.min(input.limit, 100) },
       snapshot,
+      ctx.signal,
     );
     return {
       ...page,

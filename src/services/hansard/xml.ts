@@ -7,8 +7,9 @@ import { z } from 'zod';
 export type Element = { tag: string; attributes: Record<string, string>; children: Node[] };
 export type Node = Element | string;
 
-const orderedNode = z.record(z.string(), z.unknown());
+const orderedNode = z.array(z.record(z.string(), z.unknown()));
 const attributes = z.record(z.string(), z.string());
+const textNode = z.string();
 const syntax = new SyntaxValidator({ multipleRoots: false });
 const parser = new XMLParser({
   preserveOrder: true,
@@ -57,35 +58,29 @@ export function sourceFormat(message: string): never {
 }
 
 function orderedNodes(value: unknown): Node[] {
-  return z
-    .array(orderedNode)
-    .parse(value)
-    .flatMap((node): Node[] => {
-      const tag = Object.keys(node).find((key) => key !== ':@');
-      if (!tag || tag.startsWith('?') || tag === '#comment') return [];
-      if (tag === '#text') return [decodeReferences(z.string().parse(node[tag]))];
-      if (tag === '#cdata') {
-        return z
-          .array(orderedNode)
-          .parse(node[tag])
-          .map((text) => z.string().parse(text['#text']));
-      }
-      return [
-        {
-          tag,
-          attributes:
-            node[':@'] === undefined
-              ? {}
-              : Object.fromEntries(
-                  Object.entries(attributes.parse(node[':@'])).map(([name, value]) => [
-                    name,
-                    decodeReferences(value),
-                  ]),
-                ),
-          children: orderedNodes(node[tag]),
-        },
-      ];
-    });
+  return orderedNode.parse(value).flatMap((node): Node[] => {
+    const tag = Object.keys(node).find((key) => key !== ':@');
+    if (!tag || tag.startsWith('?') || tag === '#comment') return [];
+    if (tag === '#text') return [decodeReferences(textNode.parse(node[tag]))];
+    if (tag === '#cdata') {
+      return orderedNode.parse(node[tag]).map((text) => textNode.parse(text['#text']));
+    }
+    return [
+      {
+        tag,
+        attributes:
+          node[':@'] === undefined
+            ? {}
+            : Object.fromEntries(
+                Object.entries(attributes.parse(node[':@'])).map(([name, value]) => [
+                  name,
+                  decodeReferences(value),
+                ]),
+              ),
+        children: orderedNodes(node[tag]),
+      },
+    ];
+  });
 }
 
 /** Reads one validated XML document element. */
@@ -100,7 +95,21 @@ export function xmlRoot(xml: string, expectedTag: string): Element {
     if (!(error instanceof Error) || error.name !== 'ValidationError') throw error;
     sourceFormat('The Hansard archive returned invalid XML.');
   }
-  const roots = elements(orderedNodes(parser.parse(xml)));
+  let parsed: unknown;
+  try {
+    parsed = parser.parse(xml);
+  } catch (error) {
+    // fast-xml-parser uses plain Errors for source violations, including its depth limit.
+    if (!(error instanceof Error) || error.constructor !== Error) throw error;
+    sourceFormat('The Hansard archive returned XML the parser could not read.');
+  }
+  let roots: Element[];
+  try {
+    roots = elements(orderedNodes(parsed));
+  } catch (error) {
+    if (!(error instanceof z.ZodError)) throw error;
+    sourceFormat('The Hansard archive returned an unexpected XML structure.');
+  }
   const root = roots[0];
   if (roots.length !== 1 || root?.tag !== expectedTag) {
     sourceFormat('The Hansard archive returned an unexpected XML root.');

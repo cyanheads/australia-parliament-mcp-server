@@ -190,8 +190,9 @@ export const listReferenceTool = tool('auparl_list_reference', {
     {
       reason: 'invalid_reference_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The selected topic and house/year filters are incompatible.',
-      recovery: 'Supply house and year only for topic sitting_days.',
+      when: 'A sitting_days selector is missing, or another topic has a house or year selector.',
+      recovery:
+        'Supply missing selectors for sitting_days or remove unexpected selectors for other topics.',
     },
     {
       reason: 'upstream_unavailable',
@@ -211,14 +212,28 @@ export const listReferenceTool = tool('auparl_list_reference', {
   async handler(input, ctx) {
     const base = { topic: input.topic, notices: [] as string[], attribution: memberCredit };
     if (input.topic === 'sitting_days') {
-      if (!input.house || input.year === undefined) throw ctx.fail('invalid_reference_filter');
+      if (!input.house || input.year === undefined) {
+        const missing = [!input.house && 'house', input.year === undefined && 'year']
+          .filter(Boolean)
+          .join(' and ');
+        throw ctx.fail('invalid_reference_filter', undefined, {
+          recovery: { hint: `Supply ${missing} for topic sitting_days.` },
+        });
+      }
       const listing = await cachedSittingListing(input.house, ctx.signal);
       const dates = listing
         .map((day) => day.date)
         .filter((date) => Number(date.slice(0, 4)) === input.year);
       return { ...base, data: { house: input.house, year: input.year, dates } };
     }
-    if (input.house || input.year !== undefined) throw ctx.fail('invalid_reference_filter');
+    if (input.house || input.year !== undefined) {
+      const unexpected = [input.house && 'house', input.year !== undefined && 'year']
+        .filter(Boolean)
+        .join(' and ');
+      throw ctx.fail('invalid_reference_filter', undefined, {
+        recovery: { hint: `Remove ${unexpected} for topic ${input.topic}.` },
+      });
+    }
     if (
       input.topic === 'houses' ||
       input.topic === 'talk_types' ||

@@ -164,6 +164,10 @@ function renderElement(node: Element): Rendered {
   if (tag === 'br') return { text: '\n', markdown: '  \n' };
 
   const { markdown, text } = renderNodes(children);
+  // The archive sometimes turns an angle-bracketed website address into an XML tag.
+  if (/^www\.(?:[a-z0-9-]+\.)+[a-z]{2,}$/iu.test(tag)) {
+    return { text: tag + text, markdown: escapeMarkdown(tag) + markdown };
+  }
   if (!text.trim()) return { markdown, text };
   if (tag === 'p' || tag === 'blockquote')
     return { text: `\n\n${text.trim()}\n\n`, markdown: `\n\n${markdown.trim()}\n\n` };
@@ -174,8 +178,7 @@ function renderElement(node: Element): Rendered {
   }
   if (tag === 'sup' || tag === 'sub')
     return { text, markdown: `<${tag}>${htmlText(text)}</${tag}>` };
-  if (!['b', 'strong', 'i', 'em', 'span', 'inline'].includes(tag))
-    sourceFormat('A Hansard speech contains unsupported markup.');
+  if (!['b', 'strong', 'i', 'em', 'span', 'inline'].includes(tag)) return { markdown, text };
 
   const classes = attributes.class?.split(/\s+/) ?? [];
   const italic =

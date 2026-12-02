@@ -16,6 +16,19 @@
       "version": "0.1.0",
       "environmentVariables": [
         {
+          "name": "AUPARL_MIRROR_ENABLED",
+          "description": "Set true to enable cross-sitting searches after initializing a local mirror separately.",
+          "format": "string",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
+          "name": "AUPARL_MIRROR_PATH",
+          "description": "Absolute path to the writable, initialized SQLite file. Required when the mirror is enabled.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
           "name": "MCP_LOG_LEVEL",
           "description": "Sets the minimum log level for output (e.g., 'debug', 'info', 'warn').",
           "format": "string",
@@ -34,6 +47,19 @@
       "runtimeHint": "npx",
       "version": "0.1.0",
       "environmentVariables": [
+        {
+          "name": "AUPARL_MIRROR_ENABLED",
+          "description": "Set true to enable cross-sitting searches after initializing a local mirror separately.",
+          "format": "string",
+          "isRequired": false,
+          "default": "false"
+        },
+        {
+          "name": "AUPARL_MIRROR_PATH",
+          "description": "Absolute path to the writable, initialized SQLite file. Required when the mirror is enabled.",
+          "format": "string",
+          "isRequired": false
+        },
         {
           "name": "MCP_TRANSPORT_TYPE",
           "description": "Selects the HTTP transport.",

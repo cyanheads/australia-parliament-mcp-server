@@ -1,5 +1,5 @@
 /** @fileoverview Member and reference tool contracts through the real source and format pipeline. */
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from '@cyanheads/mcp-ts-core';
@@ -184,6 +184,23 @@ describe('member and reference tool contracts', () => {
         notices: [expect.stringContaining('No parliamentarians matched')],
       });
     }
+  });
+
+  it('documents complete name words', () => {
+    expect(searchMembersTool.input.shape.name.description).toContain('complete name words');
+  });
+
+  it('recommends complete words after a partial match fails', async () => {
+    expectData(await runToolContract(searchMembersTool, { name: 'McKa', sitting_now: true }), {
+      rows: [],
+      total: 0,
+      next_offset: null,
+      notices: [expect.stringContaining('Use complete name words')],
+    });
+    expectData(await runToolContract(searchMembersTool, { name: 'McKay', sitting_now: true }), {
+      rows: [{ phid: 'A1' }, { phid: 'B2' }],
+      total: 2,
+    });
   });
 
   it('sorts, follows offsets and caps a members page at 100', async () => {
@@ -391,17 +408,15 @@ describe('member and reference tool contracts', () => {
   });
 
   it.each([
-    { topic: 'sitting_days', year: 2026 },
-    { topic: 'sitting_days', house: 'senate' },
-    { topic: 'parties', house: 'senate' },
-    { topic: 'houses', year: 2026 },
-  ] as const)('rejects incompatible topic and filters %j', async (input) => {
-    expectError(
-      await runToolContract(listReferenceTool, input),
-      JsonRpcErrorCode.ValidationError,
-      'invalid_reference_filter',
-      'Supply house and year only for topic sitting_days.',
-    );
+    [{ topic: 'sitting_days', year: 2026 }, 'Supply house for topic sitting_days.'],
+    [{ topic: 'sitting_days', house: 'senate' }, 'Supply year for topic sitting_days.'],
+    [{ topic: 'sitting_days' }, 'Supply house and year for topic sitting_days.'],
+    [{ topic: 'parties', house: 'senate' }, 'Remove house for topic parties.'],
+    [{ topic: 'houses', year: 2026 }, 'Remove year for topic houses.'],
+    [{ topic: 'states', house: 'senate', year: 2026 }, 'Remove house and year for topic states.'],
+  ] as const)('rejects incompatible topic and filters %j', async (input, hint) => {
+    const result = await runToolContract(listReferenceTool, input);
+    expectError(result, JsonRpcErrorCode.ValidationError, 'invalid_reference_filter', hint);
   });
 
   it('returns typed upstream failures from cold member search and get', async () => {
@@ -433,5 +448,86 @@ describe('member and reference tool contracts', () => {
       'upstream_unavailable',
       'Retry later or inspect coverage with auparl_list_reference.',
     );
+  });
+
+  it('rejects an over-budget refresh and preserves a verified snapshot', async () => {
+    const url = `${handbookUrl}individuals`;
+    for (let page = 2; page <= 129; page++) {
+      routes.set(`${url}?page=${page}`, () =>
+        Response.json({ value: [], '@odata.nextLink': `?page=${page + 1}` }),
+      );
+    }
+    routes.set(`${url}?page=130`, () => Response.json({ value: [] }));
+    initMembersService(join(directory, 'bounded-cold.json'));
+    expectError(
+      await runToolContract(searchMembersTool, { name: 'McKay' }),
+      JsonRpcErrorCode.ServiceUnavailable,
+      'upstream_format',
+      'Report the changed source format to the server operator.',
+    );
+
+    const cache = z
+      .looseObject({ refresh_day: z.iso.date() })
+      .parse(JSON.parse(await readFile(join(directory, 'members.json'), 'utf8')));
+    const stalePath = join(directory, 'bounded-stale.json');
+    await writeFile(stalePath, JSON.stringify({ ...cache, refresh_day: '2000-01-01' }));
+    initMembersService(stalePath);
+    expectData(await runToolContract(searchMembersTool, { name: 'McKay' }), {
+      rows: [{ phid: 'A1' }, { phid: 'B2' }],
+      total: 2,
+      notices: [expect.stringContaining('last verified snapshot is in use')],
+    });
+  });
+
+  it('applies one deadline across successive Handbook reads', async () => {
+    const first = `${handbookUrl}individuals`;
+    for (let page = 3; page <= 5; page++) {
+      routes.set(`${first}?page=${page}`, () =>
+        Response.json({ value: [], '@odata.nextLink': page < 5 ? `?page=${page + 1}` : undefined }),
+      );
+    }
+    const second = routes.get(`${first}?page=2`);
+    if (!second) throw new Error('Missing fixture route for individuals page 2');
+    const pageTwo = z.object({ value: z.array(z.unknown()) }).parse(await second().json());
+    routes.set(`${first}?page=2`, () =>
+      Response.json({ ...pageTwo, '@odata.nextLink': '?page=3' }),
+    );
+    const started = Promise.withResolvers<void>();
+    const aborted = vi.fn();
+    const fakeFetch = parliamentFetch(routes);
+    vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+      if (url.pathname !== new URL(first).pathname) return fakeFetch(url, init);
+      started.resolve();
+      await new Promise<void>((resolve, reject) => {
+        const signal = init.signal;
+        const onAbort = () => {
+          clearTimeout(timer);
+          aborted();
+          reject(signal?.reason);
+        };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, 25_000);
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      return fakeFetch(url, init);
+    });
+    vi.useFakeTimers();
+    try {
+      initMembersService(join(directory, 'deadline-cold.json'));
+      const pending = runToolContract(searchMembersTool, { name: 'McKay' });
+      await started.promise;
+      await vi.advanceTimersByTimeAsync(150_000);
+      expectError(
+        await pending,
+        JsonRpcErrorCode.ServiceUnavailable,
+        'upstream_unavailable',
+        'Retry later or inspect coverage with auparl_list_reference.',
+      );
+      expect(aborted).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

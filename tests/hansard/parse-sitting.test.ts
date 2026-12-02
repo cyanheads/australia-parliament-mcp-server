@@ -9,6 +9,22 @@ const house = { house: 'representatives', date } as const;
 const senate = { house: 'senate', date } as const;
 
 describe('parseSitting', () => {
+  it('clears heading and bill scope at an empty major heading', () => {
+    const xml = sittingXml(date, 'senate').replace(
+      'Question put</minor-heading>',
+      `Question put</minor-heading><bills><bill id="r77777" url="${billUrl}">Supply Bill</bill></bills><major-heading id="uk.org.publicwhip/lords/${date}.1.20"> </major-heading>`,
+    );
+    const day = parseSitting(senate, xml);
+    expect(day.headings.map(({ title }) => title)).toEqual([
+      'Motions',
+      'Question put',
+      'Statements; Companion Business',
+    ]);
+    expect(day.speeches[1]).toMatchObject({ major_heading: null, minor_heading: null, bills: [] });
+    expect(day.divisions[0]).toMatchObject({ major_heading: null, minor_heading: null });
+    expect(day.bills.map(({ title }) => title)).toEqual(['First Bill', 'Supply Bill']);
+  });
+
   it.each(['maincomm.xscript', 'fedchamb.xscript'])(
     'matches cognate debate trailers in %s',
     (venue) => {
@@ -117,6 +133,21 @@ describe('parseSitting', () => {
       ['Senator McKay', 'Absent One'],
       ['Unknown Senator', 'Absent Two'],
     ]);
+  });
+
+  it.each([
+    ['', null],
+    [' (Bradfield) (19:52):', '19:52'],
+    ['recorded without a clock time', null],
+    ['(division 13:00 or 14:00)', null],
+  ])('retains speeches and votes when time is %j', (sourceTime, expected) => {
+    const source = sittingXml(date)
+      .replace('time="13:05"', `time="${sourceTime}"`)
+      .replace('time="13:05:12"', 'time=""');
+    const day = parseSitting(house, source);
+    expect(day.speeches[0]?.time).toBe(expected);
+    expect(day.divisions[0]).toMatchObject({ number: 9, time: null });
+    expect(day.speeches).toHaveLength(3);
   });
 
   it('keeps the first archival House sittings readable when a procedural time was unavailable', () => {

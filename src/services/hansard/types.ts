@@ -28,9 +28,9 @@ const sourceUrl = z
   .describe('ParlInfo source URL.');
 export const BillTagSchema = z
   .object({
-    id: z.string().min(1).describe('ParlInfo bill identifier.'),
+    id: z.string().min(1).nullable().describe('ParlInfo bill identifier, when supplied.'),
     title: z.string().min(1).describe('Bill title as published.'),
-    url: sourceUrl,
+    url: sourceUrl.nullable().describe('Specific ParlInfo bill URL, when supplied.'),
   })
   .describe('A bill tagged in the proceedings.');
 export type BillTag = z.infer<typeof BillTagSchema>;

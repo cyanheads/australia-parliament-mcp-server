@@ -149,36 +149,38 @@ export class MemberSnapshot {
   /** Filter member cards, matching related house, state, electorate and parliament on one service record. */
   search(input: MemberSearch): MemberCard[] {
     const names = input.name === undefined ? undefined : new Set(this.#named(input.name));
-    const parties = input.party === undefined ? undefined : this.canonicalParty(input.party);
+    const parties =
+      input.party === undefined ? undefined : new Set(this.canonicalParty(input.party).map(fold));
     const stateQuery = fold(input.state);
-    const state = this.references.states.find((entry) =>
-      [entry.name, entry.abbreviation].some((value) => fold(value) === stateQuery),
-    )?.name;
+    const state =
+      input.state === undefined
+        ? undefined
+        : this.references.states.find((entry) =>
+            [entry.name, entry.abbreviation].some((value) => fold(value) === stateQuery),
+          )?.name;
+    const stateKey = fold(state);
     const electorate = fold(input.electorate);
     const needsService =
       input.house !== undefined ||
       input.state !== undefined ||
       input.electorate !== undefined ||
       input.parliament !== undefined;
+    const matchesService = (entry: MemberHistory['service'][number]) =>
+      (input.house === undefined || input.house === entry.house) &&
+      (input.state === undefined || (state !== undefined && stateKey === fold(entry.state))) &&
+      (input.electorate === undefined || electorate === fold(entry.electorate)) &&
+      (input.parliament === undefined || entry.parliaments.includes(input.parliament));
     return this.#members
-      .filter(
-        (member) =>
-          (!names || names.has(member)) &&
-          (!parties || parties.some((party) => fold(party) === fold(member.party))) &&
-          (input.sitting_now === undefined || input.sitting_now === member.sitting_now) &&
-          (!needsService ||
-            member.service.some(
-              (entry) =>
-                (!input.sitting_now ||
-                  (entry.until === null &&
-                    entry === member.service.find((period) => period.until === null))) &&
-                (input.house === undefined || input.house === entry.house) &&
-                (input.state === undefined ||
-                  (state !== undefined && fold(state) === fold(entry.state))) &&
-                (input.electorate === undefined || electorate === fold(entry.electorate)) &&
-                (input.parliament === undefined || entry.parliaments.includes(input.parliament)),
-            )),
-      )
+      .filter((member) => {
+        if (names && !names.has(member)) return false;
+        if (parties && !parties.has(fold(member.party))) return false;
+        if (input.sitting_now !== undefined && input.sitting_now !== member.sitting_now)
+          return false;
+        if (!needsService) return true;
+        if (!input.sitting_now) return member.service.some(matchesService);
+        const current = member.service.find((entry) => entry.until === null);
+        return current !== undefined && matchesService(current);
+      })
       .map((member) => memberCardSchema.parse(member));
   }
 
