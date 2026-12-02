@@ -1,13 +1,32 @@
 # Developer Protocol
 
 **Server:** australia-parliament-mcp-server
-**Version:** 0.1.0
+**Version:** 0.1.1
 **Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `0.13.25`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
+
+---
+
+## What's Next?
+
+When the user asks what's next or needs direction, suggest options based on the current project state. Common next steps:
+
+1. **Re-run the `setup` skill** — ensures CLAUDE.md, skills, structure, and metadata are populated and up to date with the current codebase
+2. **Run the `design-mcp-server` skill** — if the tool/resource surface hasn't been mapped yet, work through domain design
+3. **Add tools/resources/prompts** — scaffold new definitions using the `add-tool`, `add-app-tool`, `add-resource`, `add-prompt` skills
+4. **Add services** — scaffold domain service integrations using the `add-service` skill
+5. **Add tests** — scaffold tests for existing definitions using the `add-test` skill
+6. **Field-test definitions** — exercise tools/resources/prompts with real inputs using the `field-test` skill, get a report of issues and pain points
+7. **Run `devcheck`** — lint, format, typecheck, and security audit
+8. **Run the `security-pass` skill** — audit handlers for MCP-specific security gaps: output injection, scope blast radius, input sinks, tenant isolation
+9. **Run the `polish-docs-meta` skill** — finalize README, CHANGELOG, metadata, and agent protocol for shipping
+10. **Run the `maintenance` skill** — investigate changelogs, adopt upstream changes, and sync skills after `bun update --latest`
+
+Tailor suggestions to what's actually missing or stale — don't recite the full list every time.
 
 ---
 
@@ -47,15 +66,17 @@ Handlers throw — the framework catches, classifies, and formats.
 ```ts
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 
+// auparl_get_member (src/mcp-server/tools/definitions/get-member.tool.ts)
 errors: [
-  { reason: 'no_match', code: JsonRpcErrorCode.NotFound,
-    when: 'No item matched the query',
-    recovery: 'Broaden the query or check the spelling and try again.' },
+  { reason: 'invalid_id', code: JsonRpcErrorCode.ValidationError,
+    when: 'An input is neither a PHID nor a prefixed OpenAustralia identifier.',
+    recovery: 'Inspect topic id_formats in auparl_list_reference and retry.' },
 ],
-async handler(input, ctx) {
-  const item = await db.find(input.id);
-  if (!item) throw ctx.fail('no_match', `No item ${input.id}`);
-  return item;
+async handler({ ids }, ctx) {
+  const invalid = ids.flatMap((id, index) => memberIdSchema.safeParse(id).success ? [] : [index]);
+  if (invalid.length) throw ctx.fail('invalid_id', `Invalid member identifiers at zero-based positions ${invalid.join(', ')} in ids.`);
+  const snapshot = await getMembersService().snapshot(ctx.signal);
+  // ...
 }
 ```
 
@@ -87,13 +108,16 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 ```text
 src/
   index.ts                        # MCP registration and mirror CLI dispatch
-  mcp-server/tools/definitions/   # Seven read-only tool definitions
+  mcp-server/tools/
+    definitions/                  # Seven read-only tool definitions
+    sitting-selector.ts           # Sitting and position-ID selectors, live or mirror day reads
+    tool-fields.ts                # Paging fields, attribution strings, shared format()
   services/
-    hansard/                      # Archive and XML parsing
+    hansard/                      # Archive fetch, XML parsing, venue split, Markdown rendering
     members/                      # Handbook snapshots and identity crosswalk
     mirror/                       # SQLite index, import and reader
     mirror-lifecycle.ts           # Mirror environment, CLI and HTTP refresh
-    proceedings.ts                # Live and mirror sitting retrieval
+    proceedings.ts                # Speech and division summaries joined to dated member records
     source-http.ts                # Upstream HTTP reads
 ```
 
@@ -103,10 +127,10 @@ src/
 
 | What | Convention | Example |
 |:-----|:-----------|:--------|
-| Files | kebab-case with suffix | `search-docs.tool.ts` |
-| Tool/resource/prompt names | snake_case | `search_docs` |
-| Directories | kebab-case | `src/services/doc-search/` |
-| Descriptions | Single string or template literal, no `+` concatenation | `'Search items by query and filter.'` |
+| Files | kebab-case with suffix | `get-sitting.tool.ts` |
+| Tool/resource/prompt names | snake_case, `auparl_` prefix | `auparl_get_sitting` |
+| Directories | kebab-case | `src/services/hansard/` |
+| Descriptions | Single string or template literal, no `+` concatenation | `'Find federal parliamentarians by name, party, seat, state, house, parliament, or current service. …'` |
 
 ---
 
@@ -191,9 +215,11 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run test` | Run tests (Vitest — use `bun run test`, not `bun test`) |
 | `bun run start:stdio` | Production mode (stdio) |
 | `bun run start:http` | Production mode (HTTP) |
+| `bun dist/index.js mirror init` | Import the Hansard mirror after a build; `refresh` updates it, `verify` checks integrity and readiness (exit 1 when not ready). Needs `AUPARL_MIRROR_ENABLED=true` and `AUPARL_MIRROR_PATH` |
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
+| `bun run release:github` | Create the GitHub Release from an annotated tag and attach the `.mcpb` bundle |
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
 
@@ -268,7 +294,8 @@ import { getMyService } from '@/services/my-domain/my-service.js';
 - [ ] If wrapping external API: raw/domain/output schemas reviewed against real upstream sparsity/nullability before finalizing required vs optional fields
 - [ ] If wrapping external API: normalization and `format()` preserve uncertainty; do not fabricate facts from missing upstream data
 - [ ] If wrapping external API: tests include at least one sparse payload case with omitted upstream fields
-- [ ] Registered in `createApp()` arrays (directly or via barrel exports)
+- [ ] Registered in `createApp()` arrays (directly or via barrel exports); a mirror-backed tool goes behind the `disabledTool()` gate in `src/index.ts`
+- [ ] Hansard-bearing output carries `attribution: hansardCredit` and the day `url`; member output carries `memberCredit`
 - [ ] Tests use `createMockContext()` from `@cyanheads/mcp-ts-core/testing`
 - [ ] `plugin.json` + `mcp.json` (Agent Plugins 1.0.0 — read by Codex, Cursor, GitHub Copilot, VS Code, Kiro) populated — `plugin.json` `name` = the unscoped repo name (lowercase `a-z`, `0-9`, `-`, `.` only); `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` from `package.json`; no other top-level field, `extensions` included. `mcp.json` holds one `"type": "stdio"` entry keyed by the unscoped name, `npx -y <full package name>`, and the same fixed `env` as `.codex-plugin/mcp.json`. Neither file carries a user-supplied variable (no `""`, no `${…}` besides `${PLUGIN_ROOT}`/`${PLUGIN_DATA}`): keys reach Codex through `.codex-plugin/mcp.json` `env_vars`, which works only while `.codex-plugin/plugin.json` keeps `"mcpServers": "./.codex-plugin/mcp.json"`
 - [ ] `.codex-plugin/plugin.json` populated — `name`, `version`, `description`, `repository`, `license` from `package.json`; `interface.displayName` = the unscoped repo name (never the npm scope — `lint:packaging` enforces this); `interface.shortDescription` from `package.json` description

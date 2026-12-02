@@ -1,12 +1,12 @@
 <div align="center">
   <h1>@cyanheads/australia-parliament-mcp-server</h1>
-  <p><b>Search Australian federal Hansard, read divisions and votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.</b></p>
-  <div>5 live tools · 2 optional mirror tools</div>
+  <p><b>Read and search Australian federal Hansard and recorded votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.</b></p>
+  <div>5 live tools · 2 optional mirror tools · 1 <a href="./skills/australia-parliament-guide/SKILL.md">research guide</a></div>
 </div>
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/Version-0.1.1-blue.svg?style=flat-square) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![npm](https://img.shields.io/npm/v/@cyanheads/australia-parliament-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/australia-parliament-mcp-server) [![Bun](https://img.shields.io/badge/Bun-v1.4.4%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/australia-parliament-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/australia-parliament-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/australia-parliament-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -18,83 +18,106 @@
 
 </div>
 
+---
+
 ## Overview
 
-Read Australian federal House and Senate proceedings from 7 February 2006 onward and look up federal parliamentarians across all parliaments. The five live tools use public sources without an API key. The two cross-sitting search tools use an optional local SQLite mirror.
+Australian federal Hansard and recorded votes (divisions) from 7 February 2006, read from the OpenAustralia bulk archive, alongside the official service histories of federal parliamentarians from the Parliamentary Handbook. Read a sitting day or a division by date or ID, find members by name, party, or seat, and, with the optional local mirror, search speeches and divisions across sitting days. Runs as a stdio process or a local Streamable HTTP server, with no API key.
 
 ### Tools
 
-| Tool | Availability | Operation |
-|:---|:---|:---|
-| [`auparl_get_sitting`](#auparl_get_sitting) | Live or mirror | Read a day's proceedings or the exchange around a speech. |
-| [`auparl_get_division`](#auparl_get_division) | Live or mirror | Read a recorded vote, party tallies and pairs. |
-| [`auparl_search_members`](#auparl_search_members) | Live | Find current and former federal parliamentarians. |
-| [`auparl_get_member`](#auparl_get_member) | Live | Look up official service histories and seat terms. |
-| [`auparl_list_reference`](#auparl_list_reference) | Live | Find sitting dates, coverage, accepted values and identifier formats. |
-| [`auparl_search_speeches`](#auparl_search_speeches) | Ready mirror | Search speeches across sitting days. |
-| [`auparl_search_divisions`](#auparl_search_divisions) | Ready mirror | Search recorded divisions and follow a member's votes. |
+| Tool | Description |
+|:---|:---|
+| `auparl_search_speeches` | Search speeches across sitting days by text, speaker, party, bill, heading, or date (mirror only) |
+| `auparl_get_sitting` | Read a sitting day's outline of headings, speeches, divisions, and bill tags, with a page of complete speeches |
+| `auparl_search_divisions` | Search divisions by date, bill, or heading, with one member's vote in each (mirror only) |
+| `auparl_get_division` | Read a division's named ayes, noes, and pairs with party tallies |
+| `auparl_search_members` | Find current and former federal parliamentarians by service, party, name, or ministerial and shadow appointments |
+| `auparl_get_member` | Read the service, party, office, ministry, and seat histories of up to 25 parliamentarians |
+| `auparl_list_reference` | Look up sitting dates, source coverage, accepted values, search syntax, and ID formats |
 
 ## Capability reference
 
-### `auparl_get_sitting`
+### `auparl_search_speeches` <sub>tool</sub>
 
-- Supply `house` and `date`, or a `speech_id`. The sitting outline includes headings, speech IDs, division summaries and bill tags.
-- Set `include_text: true` for a page of complete speeches. Pass `next_start` back as `start` to continue. A speech ID starts the text page at that speech by default.
-- For a confirmed non-sitting date, look at the nearest sitting dates. If a speech ID became stale, use the current outline to locate the speech again.
+- `query` takes words, quoted phrases, uppercase `OR`, and a trailing `*`; omit it to browse by filters: `house`, `from` / `until`, `speaker` (name, PHID, or prefixed OpenAustralia ID), `party` (as of the sitting date), `venue`, `heading`, `bill` (ParlInfo ID or title words), `talk_type`. Interjections are left out unless `talk_type` asks for them
+- Each row holds a verbatim excerpt marked by `excerpt` (`match` or `opening`), `cut_start`, and `cut_end`, or the whole speech with `include_full_text: true`. `order` is `newest` (default) or `relevance`, which needs a `query`
+- Up to 100 rows per page (default 25) with an exact `total` and `next_offset`. A speaker name that matches several people fails as `ambiguous_member` with the candidates
 
-### `auparl_get_division`
+---
 
-- Supply `house`, `date` and division `number`, or a `division_id`.
-- Returns the recorded ayes, noes and pairs, dated party tallies, and the preceding speech's final paragraph when available. Pairs have no vote side. Reported totals and tellers are separate from the tally of listed voters.
+### `auparl_get_sitting` <sub>tool</sub>
 
-### `auparl_search_members`
+- Select by `house` and `date`, or by `speech_id` alone. The default outline includes headings grouped by venue, divisions, bills, proof status, the day URL, and a total speech count. Use `outline: "page"` to browse speech summaries with `outline_offset` and `outline_limit` (default 25, up to 100). Continue at `next_outline_offset`, or use `outline: "full"` for every speech summary.
+- `include_text: true` adds complete speeches as Markdown, up to 100 per page (default 10), from `start` (a position or speech ID, defaulting to the selected speech); continue with `next_start`
+- `found: false` comes with `before` / `after` (the nearest sitting dates) for a non-sitting date, or with the current outline when a `speech_id` is stale
 
-- Search by name or narrow by house, party, state, electorate or parliament. Set `sitting_now: true` to restrict to current members.
-- Use the returned parliamentary Handbook identifier (PHID) for member details and vote or speech searches.
+---
 
-### `auparl_get_member`
+### `auparl_search_divisions` <sub>tool</sub>
 
-- Supply `ids` as an array of PHIDs or prefixed OpenAustralia identifiers. Send back any `deferred_ids` in another call after the first 25 lookups.
-- Returns service history, roles, ministries and OpenAustralia seat terms when available. A ready mirror adds counts and first and last dates for speeches and recorded votes within its coverage. Vote counts exclude pairs.
+- Filters: `house`, `from` / `until`, `bill` (ParlInfo ID or title words), `heading`. Newest first, up to 100 rows per page (default 25) with an exact `total` and `next_offset`
+- `member` (name, PHID, or prefixed OpenAustralia ID) adds `member_vote` to each row: `aye`, `no`, `paired`, `did_not_vote`, `not_a_member`, or null when the service history can't settle it. A name that matches several people fails as `ambiguous_member`
+- Rows carry the reported counts and `party_tallies`; pass a row's `id` as `division_id` to `auparl_get_division` for the named voters
 
-### `auparl_list_reference`
+---
 
-- Pass a `topic`. Use `coverage` for recent source dates, mirror readiness and known import failures. Use `sitting_days` with a `house` and `year` to find dates for live reads.
-- Other topics include `houses`, `parliaments`, `parties`, `electorates`, `states`, `talk_types`, `search_syntax` and `id_formats`.
+### `auparl_get_division` <sub>tool</sub>
 
-### `auparl_search_speeches`
+- Select by `house`, `date`, and `number`, or by `division_id` alone
+- Named `ayes`, `noes`, and `pairs` (a pair has no side), each voter with PHID, OpenAustralia IDs, and party on the day. `party_tallies` count the listed voters and sit beside the reported `aye_count`, `no_count`, and teller counts; `preceding_question` quotes the closing paragraph of the speech before the vote
+- `found: false` lists the day's `division_numbers`, or gives `before` / `after` for a non-sitting date
 
-- Search words, quoted phrases, uppercase `OR` or a trailing `*` on a word. Omit the query to browse by filters, including date, speaker, party, heading or bill.
-- Results include excerpts by default. Set `include_full_text: true` for complete speeches. Interjections are excluded by default. Party reflects the date of the speech, and House days with unresolved venue are excluded by venue filters.
+---
 
-### `auparl_search_divisions`
+### `auparl_search_members` <sub>tool</sub>
 
-- Narrow by house, date, heading or bill. Supply `member` to see that person's recorded vote status for each matching division.
-- Status distinguishes aye, no, paired, did not vote and not a member. It can be unknown when service history is unavailable. Pass a returned `division_id` to read the full vote lists.
+- Search by `name` (complete words in any order, including preferred names), `house`, `party`, `state`, `electorate`, `parliament`, or `sitting_now`. With a dated service filter, party membership must overlap the selected service. Cards display the latest party. Labor, Liberal, Greens and Nationals resolve to their modern parties. The parties reference lists supported aliases. A Country Liberal Party query returns `ambiguous_party` because federal party-room records cannot establish CLP membership.
+- `office` matches complete words within one ministerial or shadow appointment. Add `office_date` to find who held it on a Canberra calendar date. For example, `{"office":"Foreign Affairs","office_date":"2015-06-01"}` returns the officeholders with their matching appointment records. Pages contain up to 100 members (default 25) with an exact `total` and `next_offset`.
+- Rows carry the `phid` and `person_id` that `auparl_get_member` takes, as do the `speaker` and `member` filters of the two search tools
 
-All three search tools return a filtered total and `next_offset` for pagination. Pages may shift when the underlying data refreshes.
+---
+
+### `auparl_get_member` <sub>tool</sub>
+
+- Supply PHIDs (`00AOU`, including all-digit PHIDs) or OpenAustralia `person/`, `member/`, and `lord/` IDs. The first 25 are answered in order. Resubmit `deferred_ids` for the rest. An `invalid_id` error identifies every malformed entry by its zero-based position, including deferred entries.
+- Each result is `found: true` with `member` (service, dated party, positions, ministries and shadow ministries, OpenAustralia seat terms) or `found: false`. With a ready mirror, `activity` adds speech and recorded-vote counts with first and last dates; pairs don't count as votes
+
+---
+
+### `auparl_list_reference` <sub>tool</sub>
+
+- `topic`: `houses`, `parliaments`, `parties`, `electorates`, `states`, `sitting_days` (requires `house` and `year`), `talk_types`, `search_syntax`, `id_formats`, or `coverage`
+- `coverage` reports the latest source and loaded dates per house, mirror readiness, Handbook freshness, and the count of days with an unknown venue split. Each `failed_days` entry names the last sync problem. Check `loaded` to see whether the transcript is readable and `venue_known` for its House venue split.
 
 ## Features
 
-Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core) with stdio and Streamable HTTP transports, pluggable auth (`none` / `jwt` / `oauth`), and structured logging with optional OpenTelemetry tracing.
+Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): stdio and Streamable HTTP transports, pluggable auth (`none` / `jwt` / `oauth`), swappable storage (`in-memory`, `filesystem`, `Supabase`, `Cloudflare KV/R2/D1`), structured logging with optional OpenTelemetry tracing.
 
-- Proceedings and vote lists come from the [OpenAustralia bulk archive](https://data.openaustralia.org.au/). Member histories come from the [Parliamentary Handbook OData API](https://handbookapi.aph.gov.au/api/) and seat terms from [OpenAustralia's membership files](https://data.openaustralia.org.au/members/).
-- Dates use the Canberra calendar (`YYYY-MM-DD`). The archive generally publishes the next morning Canberra time. A recent proof edition or a historical reparse can change text and shift or remove positional IDs.
-- Use `representatives` or `senate` as the house. Keep the house prefix on speech and division IDs (`<house>/<date>.<n>.<m>`). The Federation Chamber, historically the Main Committee, is a House venue. Some House dates have an unresolved venue split.
-- Bare member identifiers are PHIDs, including all-digit values. Prefix OpenAustralia IDs with `person/`, `member/` or `lord/`. Person IDs span terms. Member and lord IDs identify one seat term and constrain speech or vote searches to that term.
-- Coverage is federal chamber proceedings from 7 February 2006. Bill tags point to relevant proceedings and ParlInfo pages. Bill text and progress, earlier Hansard, committees and Estimates, questions on notice and petition text are outside coverage.
+Parliament-specific:
+
+- Hansard and vote lists come from the [OpenAustralia bulk archive](https://data.openaustralia.org.au/), member histories from the [Parliamentary Handbook OData API](https://handbookapi.aph.gov.au/api/), and seat terms from [OpenAustralia's membership files](https://data.openaustralia.org.au/members/). None needs a key
+- Optional SQLite mirror with FTS5 search (`AUPARL_MIRROR_ENABLED`, `AUPARL_MIRROR_PATH`), imported out of band with `mirror init` and refreshed daily at 03:15 UTC by an HTTP server. Without it, the two search tools are not registered
+- Speech and division IDs are house-qualified (`representatives/2026-11-26.3.3`). Member IDs are bare PHIDs or OpenAustralia `person/` IDs (every term), `member/` or `lord/` IDs (one seat term, which narrows a search to that term)
+- Dates are Canberra calendar days. The archive usually posts a sitting the next morning, and proof Hansard or a later reparse can change text and shift positional IDs
+- Coverage is federal House and Senate proceedings, the Federation Chamber (formerly the Main Committee) included. Some House days can't be split by venue: their `venue` is null and venue filters skip them. Bill text and progress, pre-2006 Hansard, committees and Estimates, questions on notice, and petition text are out of scope
+
+Agent-friendly output:
+
+- Provenance: every result carries `attribution` (sources, licenses, XML conversion); Hansard results add the ParlInfo day `url` and a `proof` flag, and excerpts mark their cuts with `cut_start` / `cut_end`
+- Recoverable misses: `found: false` returns the nearest sitting dates, the day's `division_numbers`, or the current outline, and `notices` explain coverage gaps, cached copies, and paging
+- Dated attribution: speakers and voters resolve to PHIDs and OpenAustralia IDs with their party on the sitting date; an affiliation that can't be established stays null, in its own tally row
+- Batch lookups: `auparl_get_member` returns a `found` row per input ID and hands back the overflow in `deferred_ids`
 
 ## Getting started
 
-For Claude Desktop, install the `.mcpb` from the badge above. The portable bundle runs the five live tools.
-
-For Claude Code, use Node.js 24 or newer with:
+Add it to Claude Code:
 
 ```sh
 claude mcp add australia-parliament-mcp-server -- npx -y @cyanheads/australia-parliament-mcp-server
 ```
 
-For other stdio clients, add this to the MCP config file:
+For other clients, add this to the MCP config file:
 
 ```json
 {
@@ -107,38 +130,57 @@ For other stdio clients, add this to the MCP config file:
 }
 ```
 
-With Bun 1.4.4 or newer, use `bunx --bun @cyanheads/australia-parliament-mcp-server` as the launch command. For example, start with `auparl_list_reference({"topic":"sitting_days","house":"senate","year":2025})`, then pass a returned date and `house: "senate"` to `auparl_get_sitting`.
+The two search tools need the [Hansard mirror](#hansard-mirror). For Docker or a source build, see [Running the server](#running-the-server).
 
 ## Configuration
 
 | Variable | Description | Default |
 |:---|:---|:---|
-| `AUPARL_MIRROR_ENABLED` | Enable cross-sitting search and mirror coverage. Set `true` after running the separate initialization command with this same setting. | `false` |
-| `AUPARL_MIRROR_PATH` | Persistent writable SQLite file, required when the mirror is enabled. Use an absolute path shared by the import and server processes. | unset |
-| `MCP_TRANSPORT_TYPE` | Transport, either `stdio` or `http`. | `stdio` |
+| `AUPARL_MIRROR_ENABLED` | Set `true` to register the two search tools and add `activity` counts to `auparl_get_member`. Run `mirror init` with the same settings first. | `false` |
+| `AUPARL_MIRROR_PATH` | Writable SQLite file for the mirror. Required when the mirror is enabled; use the same absolute path for the `mirror` commands and the server. | none |
+| `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_HOST` | HTTP bind address. | `127.0.0.1` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
-| `MCP_HTTP_ENDPOINT_PATH` | HTTP MCP endpoint. | `/mcp` |
-| `MCP_AUTH_MODE` | Authentication mode, one of `none`, `jwt` or `oauth`. | `none` |
-| `MCP_LOG_LEVEL` | Minimum log level. | `info` |
-| `OTEL_ENABLED` | Enable OpenTelemetry. | `false` |
-| `MCP_USAGE_REPORTING` | Opt in to sending tool-call summaries to the maintainer. | `false` |
+| `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
+| `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
+| `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
+| `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
+| `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | Set `true` to send the server's author a tool-call summary, daily and at shutdown. | `false` |
 
-See [`.env.example`](./.env.example) for common framework overrides.
+See [`.env.example`](./.env.example) for every server setting and the common framework overrides.
 
 ## Running the server
 
 ### Local development
 
-```sh
-git clone https://github.com/cyanheads/australia-parliament-mcp-server.git
-cd australia-parliament-mcp-server
-bun install
-bun run rebuild
-bun run start:stdio
-```
+Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
 
-For Streamable HTTP, run `bun run start:http` and connect to `http://127.0.0.1:3010/mcp`.
+- **Clone and install**:
+
+  ```sh
+  git clone https://github.com/cyanheads/australia-parliament-mcp-server.git
+  cd australia-parliament-mcp-server && bun install
+  cp .env.example .env   # optional: set the mirror variables here
+  ```
+
+- **Build and run the production version**:
+
+  ```sh
+  # One-time build
+  bun run rebuild
+
+  # Run the built server
+  bun run start:http
+  # or
+  bun run start:stdio
+  ```
+
+- **Run checks and tests**:
+  ```sh
+  bun run devcheck  # Lints, formats, type-checks, and more
+  bun run test      # Runs the test suite
+  ```
 
 ### Docker
 
@@ -146,11 +188,11 @@ For Streamable HTTP, run `bun run start:http` and connect to `http://127.0.0.1:3
 docker run --rm -p 127.0.0.1:3010:3010 ghcr.io/cyanheads/australia-parliament-mcp-server:latest
 ```
 
-The image defaults to Streamable HTTP with stateless sessions. To build locally, run `docker build -t australia-parliament-mcp-server .`.
+The image defaults to HTTP transport, stateless session mode, and logs to `/var/log/australia-parliament-mcp-server`. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "ghcr.io/cyanheads/australia-parliament-mcp-server:latest"]`. To build locally, `docker build -t australia-parliament-mcp-server .`; OpenTelemetry peer dependencies are installed by default — build with `--build-arg OTEL_ENABLED=false` to omit them.
 
-### Optional Hansard mirror
+### Hansard mirror
 
-Allow at least **12 GiB free** on the mirror volume. The initial import takes about an hour before retries and is resumable. Initialize the mirror in a separate process before using cross-sitting search.
+The two search tools and the `activity` counts in `auparl_get_member` read a local SQLite copy of the archive. The Claude Desktop bundle runs without it, so use npm or Docker for the mirror. The first import takes about an hour, needs 12 GiB free on the mirror volume, and picks up where it stopped if interrupted. Run it in its own process:
 
 ```sh
 export AUPARL_MIRROR_ENABLED=true
@@ -159,9 +201,9 @@ npx -y @cyanheads/australia-parliament-mcp-server mirror init
 npx -y @cyanheads/australia-parliament-mcp-server mirror verify
 ```
 
-Pass both variables to the MCP client in the stdio server's `env` object or export them before launching HTTP. For the Claude Code plugin, fill in the mirror settings when configuring it. For the Codex plugin, export both variables before starting Codex. Run `npx -y @cyanheads/australia-parliament-mcp-server mirror refresh` to update a stdio mirror. Mirror-enabled HTTP schedules refresh at **03:15 UTC** each day after initialization.
+Then give the server the same two variables: an `env` entry in the client config, `-e` flags on `claude mcp add`, or the Claude Code plugin's settings. Codex forwards them from the shell it starts in. An HTTP server refreshes the mirror daily at 03:15 UTC; under stdio, run `mirror refresh` yourself. A failed refresh keeps the last good copy, and `auparl_list_reference` with `topic: "coverage"` shows the latest available and loaded dates and any failed days.
 
-For Docker, mount a persistent volume writable by the container's `bun` user. Use the same volume and path for the import and server:
+For Docker, mount a persistent volume the container's `bun` user can write, and use the same volume and path for the import and the server:
 
 ```sh
 docker run --rm --mount source=auparl-data,target=/usr/src/app/.mirror \
@@ -173,25 +215,30 @@ docker run --rm -p 127.0.0.1:3010:3010 --mount source=auparl-data,target=/usr/sr
   ghcr.io/cyanheads/australia-parliament-mcp-server:latest
 ```
 
-Use `auparl_list_reference` with `topic: "coverage"` to see both the latest available and latest loaded dates, along with failed days. Failed refreshes preserve the last successfully loaded copy.
-
 ## Project structure
 
 | Directory | Purpose |
 |:---|:---|
-| `src/mcp-server/tools/definitions/` | Public MCP tool contracts. |
-| `src/services/hansard/` | OpenAustralia XML and sitting parsing. |
-| `src/services/members/` | Handbook snapshots and OpenAustralia identity joins. |
-| `src/services/mirror/` | SQLite import and search. |
-| `tests/` | Tests for source parsing, tools, mirror lifecycle and packaging. |
+| `src/index.ts` | `createApp()` entry point: tool registration, the mirror gate on the two search tools, and the `mirror` CLI. |
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`), plus the shared sitting selector, paging fields, and attribution. |
+| `src/services/hansard` | OpenAustralia day files: fetch, XML parsing, the House venue split, and Markdown rendering. |
+| `src/services/members` | Handbook snapshot, OpenAustralia seat terms, and the identity crosswalk between them. |
+| `src/services/mirror` | SQLite mirror: import, FTS5 index, and the search queries. |
+| `src/services/mirror-lifecycle.ts` | Mirror settings, the `mirror init` / `refresh` / `verify` commands, and the daily HTTP refresh. |
+| `tests/` | Unit and integration tests, mirroring the `src/` structure. |
 
 ## Development guide
 
-See [`CLAUDE.md`](./CLAUDE.md) for development guidelines and [the design](./docs/design.md) for the source and data contracts.
+See [`CLAUDE.md`](./CLAUDE.md) for development guidelines and [`docs/design.md`](./docs/design.md) for the source and data contracts. The short version:
+
+- Handlers throw, framework catches — no `try/catch` in tool logic
+- Register tools in the `createApp()` `tools` array in `src/index.ts`; mirror-backed tools go behind its `disabledTool()` gate
+- Hansard results carry `attribution` and the ParlInfo day URL, and reproduce parliamentary wording verbatim
+- Wrap external API calls: validate raw → normalize to domain type → return output schema; never fabricate missing fields
 
 ## Contributing
 
-[Issues are welcome](https://github.com/cyanheads/australia-parliament-mcp-server/issues). Run checks and tests before submitting:
+Issues are welcome. Run checks and tests before submitting:
 
 ```sh
 bun run devcheck
@@ -200,6 +247,6 @@ bun run test
 
 ## License
 
-The server code is licensed under the [Apache License 2.0](./LICENSE).
+This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details.
 
-Hansard is Commonwealth of Australia material. The [Parliament of Australia copyright notice](https://www.aph.gov.au/Help/Disclaimer_Privacy_Copyright) specifies CC BY-NC-ND 4.0. [OpenAustralia's licensing notice](https://www.openaustralia.org.au/api/) cites CC BY-NC-ND 3.0 for parliamentary material and CC BY-SA 2.5 for OpenAustralia's own lists. Results credit the Parliament of Australia and the OpenAustralia Foundation, link to the source sitting, and identify text converted from XML or presented as an excerpt. The Handbook API supplies official service records and publishes no separate licence in its service document.
+That license covers the server code. Hansard and other parliamentary material in results is Commonwealth of Australia material: the [Parliament of Australia copyright notice](https://www.aph.gov.au/Help/Disclaimer_Privacy_Copyright) specifies CC BY-NC-ND 4.0, and [OpenAustralia's licensing notice](https://www.openaustralia.org.au/api/) cites CC BY-NC-ND 3.0 for parliamentary material and CC BY-SA 2.5 for its own member lists. The Handbook API's service document states no separate license. Each result's `attribution` field names its sources and licenses.

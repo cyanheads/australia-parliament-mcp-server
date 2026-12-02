@@ -1,6 +1,6 @@
 # australia-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 05:08:57
+Generated on: 2026-12-02 11:13:54
 
 ```text
 australia-parliament-mcp-server/
@@ -136,12 +136,11 @@ australia-parliament-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── australia-parliament-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── mcp-server/
-│   │   ├── prompts/
-│   │   │   └── definitions/
-│   │   ├── resources/
-│   │   │   └── definitions/
 │   │   └── tools/
 │   │       ├── definitions/
 │   │       │   ├── get-division.tool.ts
@@ -163,10 +162,12 @@ australia-parliament-mcp-server/
 │   │   │   └── xml.ts
 │   │   ├── members/
 │   │   │   ├── handbook.ts
+│   │   │   ├── historical-crosswalk.ts
 │   │   │   ├── member-snapshot.ts
 │   │   │   ├── member-types.ts
 │   │   │   ├── members-service.ts
-│   │   │   └── open-australia.ts
+│   │   │   ├── open-australia.ts
+│   │   │   └── parliament-bounds.ts
 │   │   ├── mirror/
 │   │   │   ├── mirror-page-worker.ts
 │   │   │   ├── mirror-page.ts
@@ -183,15 +184,14 @@ australia-parliament-mcp-server/
 ├── tests/
 │   ├── fixtures/
 │   │   └── parliament-sources.ts
-│   ├── fuzz/
 │   ├── hansard/
 │   │   ├── fixtures.ts
 │   │   ├── live-tools.test.ts
 │   │   ├── parse-sitting.test.ts
 │   │   └── source-errors.test.ts
-│   ├── integration/
 │   ├── members/
 │   │   ├── member-snapshot.test.ts
+│   │   ├── member-source-joins.test.ts
 │   │   └── member-tools.test.ts
 │   ├── mirror/
 │   │   ├── archive-setup.ts
@@ -201,12 +201,8 @@ australia-parliament-mcp-server/
 │   │   └── search-contracts.test.ts
 │   ├── packaging/
 │   │   └── verify-mcpb.ts
-│   ├── prompts/
-│   ├── resources/
-│   ├── services/
-│   │   └── source-http.test.ts
-│   ├── smoke/
-│   └── tools/
+│   └── services/
+│       └── source-http.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

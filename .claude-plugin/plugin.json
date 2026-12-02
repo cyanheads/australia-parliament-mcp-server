@@ -2,16 +2,16 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "australia-parliament-mcp-server",
   "version": "0.1.1",
-  "description": "Search Australian federal Hansard, read divisions and votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
+  "description": "Read and search Australian federal Hansard and recorded votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
   "author": {
-    "name": "Casey Hand",
+    "name": "cyanheads",
     "email": "casey@caseyjhand.com",
-    "url": "https://caseyjhand.com"
+    "url": "https://github.com/cyanheads"
   },
   "homepage": "https://github.com/cyanheads/australia-parliament-mcp-server#readme",
   "repository": "https://github.com/cyanheads/australia-parliament-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "bun", "cyanheads", "australia", "parliament", "hansard", "divisions", "parliamentary-votes"],
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "bun", "stdio", "streamable-http", "cyanheads", "australia", "parliament", "hansard", "senate", "house-of-representatives", "divisions", "parliamentary-votes", "openaustralia"],
   "userConfig": {
     "mirror_enabled": {
       "type": "string",

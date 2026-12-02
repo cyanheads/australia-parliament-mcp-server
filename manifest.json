@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "australia-parliament-mcp-server",
   "version": "0.1.1",
-  "description": "Search Australian federal Hansard, read divisions and votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
+  "description": "Read and search Australian federal Hansard and recorded votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
   "author": { "name": "cyanheads" },
   "homepage": "https://github.com/cyanheads/australia-parliament-mcp-server#readme",
   "repository": {

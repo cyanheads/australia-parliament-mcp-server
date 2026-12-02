@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/australia-parliament-mcp-server",
-  "description": "Search Australian federal Hansard, read divisions and votes, and look up parliamentarians via MCP.",
+  "description": "Read and search Australian federal Hansard and recorded votes, and look up parliamentarians.",
   "repository": {
     "url": "https://github.com/cyanheads/australia-parliament-mcp-server",
     "source": "github"

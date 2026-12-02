@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "australia-parliament-mcp-server",
   "version": "0.1.1",
-  "description": "Search Australian federal Hansard, read divisions and votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
+  "description": "Read and search Australian federal Hansard and recorded votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
     "email": "casey@caseyjhand.com",
@@ -19,11 +19,16 @@
     "ai-tools",
     "typescript",
     "bun",
+    "stdio",
+    "streamable-http",
     "cyanheads",
     "australia",
     "parliament",
     "hansard",
+    "senate",
+    "house-of-representatives",
     "divisions",
-    "parliamentary-votes"
+    "parliamentary-votes",
+    "openaustralia"
   ]
 }

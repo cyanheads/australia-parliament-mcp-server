@@ -1,0 +1,46 @@
+---
+name: australia-parliament-guide
+description: Use auparl_* to trace what an Australian federal parliamentarian said, how they voted, or which ministry or shadow ministry they held on a date. Check Hansard and mirror coverage before reporting that a speech or vote is missing.
+license: Apache-2.0
+metadata:
+  author: "cyanheads"
+  version: "1.0"
+---
+
+## Scope
+
+Use these keyless tools for federal House and Senate Hansard and recorded divisions from 7 February 2006, and Parliamentary Handbook member histories across federal parliaments. Use other sources for earlier Hansard, state proceedings, committees and Estimates, questions on notice, petition text, and bill text or progress.
+
+## Identifiers
+
+| What you have | Where to go |
+| --- | --- |
+| Parliamentarian's name | Use `auparl_search_members` to get a Handbook PHID or OpenAustralia `person/…` ID. Hansard participants may also carry these IDs. A name can resolve to multiple people. |
+| OpenAustralia `member/…` or `lord/…` ID | Get it from `auparl_get_member` seat terms or from a speech or named voter. It selects one term in proceeding searches. Use a PHID or `person/…` to cover the person's terms. `auparl_get_member` resolves either kind to the person's history. A bare number is interpreted as a PHID. |
+| Speech or division position | Copy the house-qualified ID from the relevant search or sitting outline. Division details can also give the preceding speech ID. Use a speech position with `auparl_get_sitting` and a division position with `auparl_get_division`. |
+| Bill or parliament | Get a ParlInfo bill ID from bill tags on proceedings when available. Get parliament numbers and dates from `auparl_list_reference` topic `parliaments`. |
+
+## Gates
+
+- Before drawing a conclusion from an empty indexed search, check `auparl_list_reference` topic `coverage`. Check mirror readiness, the latest source and loaded dates for the relevant house, and any failed days in the requested window. If an affected day was loaded, the indexed copy may still be out of date. For a date before archive coverage, report the coverage limit.
+- For a House venue search, check the notice about excluded days with an unknown venue split. Search without the venue filter to recover candidates from those days, and leave venue unresolved where the source does. The Federation Chamber includes its historical Main Committee name. Senate results have no House venue.
+- Before quoting a speech or citing a division, verify the current record against the intended speaker or vote, headings and sitting date. Proof Hansard can change, and a reparse can move a position or leave it pointing to a different record. Recover by house and Canberra sitting date and choose from the current outline. Cite the day URL and identify proof status when known. A null proof flag means edition status is unknown.
+- Keep unknown participant identity, affiliation and service explicit. A missing join cannot establish a party, and a null vote status means the available service history could not establish membership for that division. Use affiliations as of the sitting date.
+
+## Workflows
+
+### Find and quote a speech
+
+Resolve the speaker first if there is ambiguity or you need coverage across terms. In `auparl_search_speeches`, use quoted phrases for adjacent words, uppercase `OR` between alternatives, or a trailing wildcard on a single word. Adjacent terms are ANDed before OR. See `auparl_list_reference` topic `search_syntax` for examples. Select interjections explicitly when they matter. If a bill ID yields no matches, retry with words from the bill title to include title-only tags.
+
+An opening excerpt may come from a heading or speaker-name match. Read the complete speech with `auparl_get_sitting` before attributing query words to the speaker. If the mirror is unavailable or a date is missing from the index, use `auparl_list_reference` topic `sitting_days` for the relevant house and year, then read the day with `auparl_get_sitting`. Use the paged or full outline to find speech IDs. Speech-summary and text continuations are independent.
+
+### Trace a recorded vote
+
+Search `auparl_search_divisions` by the debate heading or bill. A member selector adds vote status to each matching division, so check that status before counting votes. A pair is recorded separately. `did_not_vote` means service is established for that house and date and the member is unlisted, which includes a presiding officer who cast no vote. `not_a_member` means the selected service did not cover that division. A term selector narrows the service checked.
+
+On a known date, use `auparl_get_sitting` to find division IDs even without the mirror. Confirm the named lists with `auparl_get_division`. Party tallies count named ayes and noes and exclude pairs. Follow the preceding speech ID through `auparl_get_sitting` for debate context. Treat the closing paragraph supplied by the division as context and verify any proposed quotation of the formal question against the parliamentary record.
+
+### Check who held office on a date
+
+Use `auparl_search_members` with office words and the Canberra date to find matching ministry and shadow ministry appointments. Confirm which kind of appointment matched and inspect the dated record in `auparl_get_member`. The appointment date constrains the office, while house, seat and parliament selectors constrain parliamentary service. For a question requiring both on a specific day, verify both intervals. A parliament filter uses service from one election to the next, with opening dates where election dates are unavailable. For a historical party question, check the dated affiliation in the member history rather than reading it from a member card.
