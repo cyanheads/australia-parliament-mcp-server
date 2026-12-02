@@ -11,8 +11,8 @@ import {
   SpeechSchema,
   type Venue,
 } from '../hansard/types.js';
+import type { MemberSnapshot } from '../members/member-snapshot.js';
 import type { PersonIdentity } from '../members/member-types.js';
-import type { MemberSnapshot } from '../members/members-service.js';
 import {
   divisionSummary,
   divisionSummarySchema,
@@ -133,7 +133,7 @@ function wordFragments(field: string, input: string): Filter {
   ];
 }
 
-function dayFilters(input: SearchDivisionsInput): Filter[] {
+function dayFilters(input: Pick<SearchDivisionsInput, 'house' | 'from' | 'until'>): Filter[] {
   return [
     ...(input.house ? [['s.house = ?', input.house] satisfies Filter] : []),
     ...(input.from ? [['s.date >= ?', input.from] satisfies Filter] : []),
@@ -177,7 +177,7 @@ function emptyResult<Row>(notices: string[]): {
   return { rows: [], total: 0, next_offset: null, notices };
 }
 
-function pageNotices(input: SearchDivisionsInput) {
+function coverageNotices(input: SearchDivisionsInput) {
   const notices: string[] = [];
   if (
     (input.from && input.from < COVERAGE_START) ||
@@ -185,7 +185,6 @@ function pageNotices(input: SearchDivisionsInput) {
   ) {
     notices.push(`The Hansard archive starts on ${COVERAGE_START}.`);
   }
-  if (input.limit > 100) notices.push('The requested limit was reduced to 100.');
   return notices;
 }
 
@@ -227,7 +226,7 @@ function pageQuery(
     `,
       ...fieldParams,
       ...params,
-      Math.min(input.limit, 100),
+      input.limit,
       input.offset,
     ],
     offset: input.offset,
@@ -267,7 +266,7 @@ function projectParties(members: MemberSnapshot) {
 
 function unknownVenueQuery(from?: string, until?: string): Filter {
   const conditions: Filter[] = [
-    ...dayFilters({ house: 'representatives', from, until, offset: 0, limit: 1 }),
+    ...dayFilters({ house: 'representatives', from, until }),
     ['s.url IS NOT NULL'],
     ['s.venue_known = 0'],
   ];
@@ -302,22 +301,30 @@ export async function searchSpeeches(
   members: MemberSnapshot,
   signal?: AbortSignal,
 ) {
-  if (input.venue && input.house === 'senate') {
-    throw validationError('A House venue cannot be combined with the Senate.', {
-      reason: 'invalid_venue',
-    });
-  }
   if (input.order === 'relevance' && input.query === undefined) {
     throw validationError('Relevance ordering requires a text query.', { reason: 'invalid_query' });
   }
   const match = input.query === undefined ? undefined : compileSpeechQuery(input.query);
-  const notices = pageNotices(input);
+  const notices = coverageNotices(input);
   const filters = proceedingFilters(input);
   if (input.venue) {
     filters.push(['p.venue = ?', input.venue]);
   }
   if (input.talk_type) filters.push(['lower(p.talk_type) = ?', fold(input.talk_type)]);
   else filters.push(["lower(p.talk_type) IS NOT 'interjection'"]);
+  if (input.party) {
+    const party = members.partyFilter(input.party);
+    if ('error' in party) {
+      await reader.read(null, signal);
+      throw party.error;
+    }
+    filters.push([
+      `EXISTS (SELECT 1 FROM temp.term_parties AS t WHERE t.term_id = p.term_id
+      AND s.date >= t.starts AND (t.end_exclusive IS NULL OR s.date < t.end_exclusive)
+      AND t.party IN (SELECT value FROM json_each(?)))`,
+      JSON.stringify(party.names),
+    ]);
+  }
   if (input.speaker !== undefined) {
     const member = members.resolveMember(input.speaker);
     if (!member) {
@@ -330,15 +337,6 @@ export async function searchSpeeches(
     filters.push([
       'p.term_id IN (SELECT value FROM json_each(?))',
       JSON.stringify(identities(member, members, true)),
-    ]);
-  }
-  if (input.party) {
-    const names = members.canonicalParty(input.party).map(fold);
-    filters.push([
-      `EXISTS (SELECT 1 FROM temp.term_parties AS t WHERE t.term_id = p.term_id
-      AND s.date >= t.starts AND (t.end_exclusive IS NULL OR s.date < t.end_exclusive)
-      AND t.party IN (SELECT value FROM json_each(?)))`,
-      JSON.stringify(names.length ? names : [fold(input.party)]),
     ]);
   }
   if (match) filters.push(['speeches_fts MATCH ?', match]);
@@ -390,7 +388,7 @@ export async function searchDivisions(
   members: MemberSnapshot,
   signal?: AbortSignal,
 ) {
-  const notices = pageNotices(input);
+  const notices = coverageNotices(input);
   const member = input.member === undefined ? undefined : members.resolveMember(input.member);
   if (input.member !== undefined && !member) {
     await reader.read(null, signal);
@@ -400,6 +398,8 @@ export async function searchDivisions(
     return emptyResult<z.infer<typeof divisionSearchRowSchema>>(notices);
   }
   const terms = new Set(member ? identities(member, members, true) : []);
+  const listed = ({ term_id }: { term_id: string | null }) =>
+    term_id !== null && terms.has(term_id.replace(/^uk\.org\.publicwhip\//u, ''));
   const filters = proceedingFilters(input);
   const query = pageQuery(
     browseSource('divisions', false),
@@ -415,8 +415,6 @@ export async function searchDivisions(
     const division = DivisionSchema.parse(JSON.parse(row.document));
     const summary = divisionSummary(asDay(row), division, members);
     if (!member) return summary;
-    const listed = ({ term_id }: { term_id: string | null }) =>
-      term_id !== null && terms.has(term_id.replace(/^uk\.org\.publicwhip\//u, ''));
     let vote: z.infer<typeof voteSchema>;
     if (division.ayes.some(listed)) vote = 'aye';
     else if (division.noes.some(listed)) vote = 'no';

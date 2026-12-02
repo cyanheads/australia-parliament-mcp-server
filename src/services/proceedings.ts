@@ -9,10 +9,9 @@ import {
   SpeechSchema,
   type Voter,
 } from './hansard/types.js';
+import type { MemberSnapshot } from './members/member-snapshot.js';
 import { personIdentitySchema } from './members/member-types.js';
-import type { getMembersService } from './members/members-service.js';
 
-type Snapshot = Awaited<ReturnType<ReturnType<typeof getMembersService>['snapshot']>>;
 type Day = Pick<SittingDay, 'house' | 'date' | 'url' | 'proof'>;
 const dayFields = SittingDaySchema.pick({ house: true, date: true, url: true, proof: true }).shape;
 const personFields = personIdentitySchema.pick({
@@ -38,8 +37,13 @@ export const speechSummarySchema = SpeechSchema.omit({
   .extend({ ...dayFields, ...personFields, ...affiliation })
   .describe('One Hansard speech.');
 
-function participant(term: string | null, name: string | null, date: string, members: Snapshot) {
-  const identity = term ? members.identityForTerm(term, name ?? undefined) : undefined;
+function participant(
+  term: string | null,
+  name: string | null,
+  date: string,
+  members: MemberSnapshot,
+) {
+  const identity = term ? members.identityForTerm(term, name) : undefined;
   const party = identity ? members.partyAtDate(identity, date) : undefined;
   return {
     phid: identity?.phid ?? null,
@@ -50,7 +54,7 @@ function participant(term: string | null, name: string | null, date: string, mem
   };
 }
 
-export function speechSummary(day: Day, speech: Speech, members: Snapshot) {
+export function speechSummary(day: Day, speech: Speech, members: MemberSnapshot) {
   return {
     house: day.house,
     date: day.date,
@@ -115,14 +119,14 @@ export const divisionDetailsSchema = divisionSummarySchema.extend({
     .describe('True when the preceding question is reproduced as an excerpt.'),
 });
 
-function enrichVoter(voter: Voter, date: string, members: Snapshot) {
+function enrichVoter(voter: Voter, date: string, members: MemberSnapshot) {
   return {
     name: voter.name,
     ...participant(voter.term_id, voter.name, date, members),
   };
 }
 
-function divisionVotes(day: Day, division: Division, members: Snapshot) {
+function divisionVotes(day: Day, division: Division, members: MemberSnapshot) {
   const enrich = (voter: Voter) => enrichVoter(voter, day.date, members);
   const ayes = division.ayes.map(enrich);
   const noes = division.noes.map(enrich);
@@ -140,7 +144,7 @@ function divisionVotes(day: Day, division: Division, members: Snapshot) {
   return { ayes, noes, party_tallies: [...tallies.values()] };
 }
 
-export function divisionDetails(day: Day, division: Division, members: Snapshot) {
+export function divisionDetails(day: Day, division: Division, members: MemberSnapshot) {
   const { ayes, noes, party_tallies } = divisionVotes(day, division, members);
   return {
     ...division,
@@ -161,7 +165,7 @@ export function divisionDetails(day: Day, division: Division, members: Snapshot)
   };
 }
 
-export function divisionSummary(day: Day, division: Division, members: Snapshot) {
+export function divisionSummary(day: Day, division: Division, members: MemberSnapshot) {
   const {
     ayes: _ayes,
     noes: _noes,

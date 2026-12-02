@@ -5,13 +5,16 @@ import { normalizePositionId } from '../../services/hansard/parse-sitting.js';
 import { COVERAGE_START, DateSchema, type House } from '../../services/hansard/types.js';
 import { getMirrorService } from '../../services/mirror/mirror-service.js';
 
-export function invalidSelector() {
+/** Notice for dates that precede the supported Hansard archive. */
+export const hansardCoverageNotice = `Hansard coverage begins on ${COVERAGE_START}.`;
+
+function invalidSelector() {
   return validationError(
     'Use a house and date, or a house-qualified ID such as representatives/2026-11-26.3.3.',
     { reason: 'invalid_id' },
   );
 }
-export function calendarDate(date: string) {
+function calendarDate(date: string) {
   if (!DateSchema.safeParse(date).success)
     throw validationError('Use a real calendar date in YYYY-MM-DD form.', {
       reason: 'invalid_date',
@@ -48,7 +51,7 @@ export async function readSitting(key: { house: House; date: string }, signal: A
       before: null,
       after: null,
       stale: false,
-      notices: [`Hansard coverage begins on ${COVERAGE_START}.`],
+      notices: [hansardCoverageNotice],
     };
   const stored = await getMirrorService()?.lookup(key);
   const result = await lookupSitting(key, signal, stored);

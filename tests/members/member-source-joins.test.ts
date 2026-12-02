@@ -1,0 +1,224 @@
+/** @fileoverview Raw Parliamentary Handbook and OpenAustralia identity joins. */
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { describe, expect, it } from 'vitest';
+import { getMemberTool } from '@/mcp-server/tools/definitions/get-member.tool.js';
+import { searchMembersTool } from '@/mcp-server/tools/definitions/search-members.tool.js';
+import { handbookEntities, normalizeHandbook } from '@/services/members/handbook.js';
+import { MemberSnapshot } from '@/services/members/member-snapshot.js';
+import { initMembersService } from '@/services/members/members-service.js';
+import { parseOpenAustralia } from '@/services/members/open-australia.js';
+
+const prefix = 'uk.org.publicwhip/';
+const people = [
+  [10301, 'John Hewson', 'member/251'],
+  [10303, 'Heather Hill', 'lord/100104'],
+  [10074, 'Robert Brown', 'member/63'],
+  [10698, 'John Dawkins', 'member/136'],
+  [11064, 'Chris Gatenby', 'lord/100973'],
+  [11065, 'Vanessa Bleyer', 'lord/100974'],
+] as const;
+const published = 'person count,aph id\n301,\n303,\n74,\n698,5A5\n1064,324140\n1065,25813\n';
+
+function term(id: string, house: string, division: string, from: string, until: string) {
+  return `<member id="${prefix}${id}" house="${house}" division="${division}" firstname="" lastname="" fromdate="${from}" todate="${until}" party="" fromwhy="" towhy=""/>`;
+}
+
+function openAustralia(csv = published) {
+  return parseOpenAustralia({
+    people: `<people>${people.map(([id, name, office]) => `<person id="${prefix}person/${id}" latestname="${name}"><office id="${prefix}${office}"/></person>`).join('')}</people>`,
+    representatives: `<members>${term('member/251', 'representatives', 'Wentworth', '1987-07-11', '1995-02-28')}${term('member/63', 'representatives', 'Hunter', '1980-10-18', '1984-12-01')}${term('member/136', 'representatives', 'Fremantle', '1977-12-10', '1994-02-04')}</members>`,
+    senators: `<members>${term('lord/100104', 'senate', 'Qld', '1998-11-18', '1999-09-23')}${term('lord/100973', 'senate', 'Tas', '2026-08-10', '9999-12-31')}${term('lord/100974', 'senate', 'Tas', '2026-08-20', '9999-12-31')}</members>`,
+    csv,
+  });
+}
+
+function memberData(raw: object[], source = openAustralia()) {
+  return {
+    ...normalizeHandbook(
+      {
+        individuals: raw.map((row) => handbookEntities.individuals.parse(row)),
+        ministryrecords: [],
+        shadowministryrecords: [],
+        parties: [],
+        electorates: [],
+        states: [
+          { Name: 'Tasmania', Abbrev: 'Tas' },
+          { Name: 'Queensland', Abbrev: 'Qld' },
+        ],
+        parliaments: [],
+      },
+      source,
+    ),
+    version: 1 as const,
+    fetched_at: '2026-12-02T11:00:00Z',
+    refresh_day: '2099-01-01',
+    upstream_refresh: [],
+  };
+}
+
+const senator = (PHID: string, DisplayName: string, DateStart: string) => ({
+  PHID,
+  DisplayName,
+  SenateState: '',
+  State: 'Tasmania',
+  RepresentedStates: ['Tas'],
+  MPorSenator: ['Senator'],
+  InCurrentParliament: 'True',
+  PartyParliamentaryService: [{ DateStart }],
+});
+
+describe('member source joins', () => {
+  it('preserves an exact upstream link, its term, and an unlinked source identity', () => {
+    const source = openAustralia();
+    expect(source.get('person/11064')).toMatchObject({
+      phid: '324140',
+      terms: [{ id: 'lord/100973', person_id: 'person/11064' }],
+    });
+    expect(source.get('person/10303')).toMatchObject({
+      phid: null,
+      terms: [{ id: 'lord/100104' }],
+    });
+  });
+
+  it('adds the reviewed historical links and repairs the specific swapped assignment', () => {
+    const source = openAustralia();
+    expect(source.get('person/10301')).toMatchObject({
+      phid: '9H4',
+      terms: [{ id: 'member/251' }],
+    });
+    expect(source.get('person/10074')).toMatchObject({
+      phid: '5A5',
+      terms: [{ id: 'member/63' }],
+    });
+    expect(source.get('person/10698')).toMatchObject({
+      phid: '9E4',
+      terms: [{ id: 'member/136' }],
+    });
+  });
+
+  it('gives the two new senators canonical states from their overlapping terms', () => {
+    const snapshot = new MemberSnapshot(
+      memberData([
+        senator('25813', 'Vanessa Bleyer', '2026-08-20'),
+        { ...senator('324140', 'Chris Gatenby', '2026-08-13'), State: '' },
+      ]),
+    );
+    expect(
+      snapshot.search({ state: 'Tasmania', house: 'senate', sitting_now: true }),
+    ).toMatchObject([
+      { phid: '25813', state: 'Tasmania' },
+      { phid: '324140', state: 'Tasmania' },
+    ]);
+    expect(snapshot.history('324140')?.service).toMatchObject([
+      { state: 'Tasmania', from: '2026-08-13' },
+    ]);
+  });
+
+  it('uses current corroboration only when dated seat states do not disagree', () => {
+    const source = openAustralia();
+    const bleyer = source.get('person/11065');
+    const term = bleyer?.terms[0];
+    if (!term) throw new Error('Missing fixture Senate term');
+    bleyer.terms.push({ ...term, id: 'lord/123456', state: 'Queensland' });
+    const snapshot = new MemberSnapshot(
+      memberData(
+        [
+          senator('25813', 'Vanessa Bleyer', '2026-08-20'),
+          { ...senator('324140', 'Chris Gatenby', '2026-08-13'), SenateState: 'Qld' },
+          senator('NOOA', 'No Source Term', '2026-08-13'),
+          { ...senator('BADSTATE', 'Unchecked State', '2026-08-13'), RepresentedStates: ['Qld'] },
+          {
+            ...senator('9H4', 'Former Senator', '1988-01-01'),
+            InCurrentParliament: 'False',
+            PartyParliamentaryService: [{ DateStart: '1988-01-01', DateEnd: '1989-01-01' }],
+          },
+          {
+            ...senator('HOUSE', 'Current Representative', '1988-01-01'),
+            MPorSenator: ['MP', 'Senator'],
+            ElectorateService: [
+              { Electorate: 'Franklin', State: 'Tasmania', ServiceStart: '2026-01-01' },
+            ],
+          },
+        ],
+        source,
+      ),
+    );
+    expect(snapshot.history('25813')?.service).toMatchObject([{ state: null }]);
+    expect(snapshot.history('324140')?.service).toMatchObject([{ state: 'Queensland' }]);
+    expect(snapshot.history('NOOA')?.service).toMatchObject([{ state: 'Tasmania' }]);
+    expect(snapshot.history('BADSTATE')?.service).toMatchObject([{ state: null }]);
+    expect(snapshot.history('9H4')?.service).toMatchObject([{ state: null }]);
+    expect(snapshot.history('HOUSE')?.service).toMatchObject([
+      { house: 'representatives', state: 'Tasmania' },
+      { house: 'senate', state: null },
+    ]);
+  });
+
+  it('gives corrected upstream links precedence and rejects conflicting assignments', () => {
+    const updated = published.replace('301,\n', '301,UPSTREAM\n').replace('698,5A5', '698,9E4');
+    const source = openAustralia(updated);
+    expect(source.get('person/10301')?.phid).toBe('UPSTREAM');
+    expect(source.get('person/10698')?.phid).toBe('9E4');
+    const conflict = openAustralia(published.replace('303,\n', '303,9h4\n'));
+    expect(() => memberData([], conflict)).toThrow('Duplicate PHID in OpenAustralia crosswalk');
+  });
+
+  it('returns joined search rows and lookup aliases on both response surfaces', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'auparl-member-joins-'));
+    try {
+      const cache = join(directory, 'members.json');
+      await writeFile(
+        cache,
+        JSON.stringify(
+          memberData([
+            { PHID: '9H4', DisplayName: 'John Hewson', InCurrentParliament: 'False' },
+            senator('25813', 'Vanessa Bleyer', '2026-08-20'),
+            senator('324140', 'Chris Gatenby', '2026-08-13'),
+          ]),
+        ),
+      );
+      initMembersService(cache);
+      const calls = [
+        await runToolContract(searchMembersTool, { name: 'John Hewson', limit: 1 }),
+        await runToolContract(searchMembersTool, { name: 'John Hewson', offset: 1 }),
+        await runToolContract(searchMembersTool, {
+          state: 'Tas',
+          house: 'senate',
+          sitting_now: true,
+        }),
+        await runToolContract(getMemberTool, { ids: ['9H4', 'person/10301', 'member/251'] }),
+      ] as const;
+      expect(calls[0].structuredContent).toMatchObject({
+        total: 1,
+        rows: [{ phid: '9H4', person_id: 'person/10301' }],
+        next_offset: null,
+      });
+      expect(calls[1].structuredContent).toMatchObject({ total: 1, rows: [], next_offset: null });
+      expect(calls[2].structuredContent).toMatchObject({
+        total: 2,
+        rows: [
+          { phid: '25813', state: 'Tasmania' },
+          { phid: '324140', state: 'Tasmania' },
+        ],
+      });
+      expect(calls[3].structuredContent).toMatchObject({
+        results: ['9H4', 'person/10301', 'member/251'].map((id) => ({
+          id,
+          found: true,
+          member: { phid: '9H4', person_id: 'person/10301' },
+        })),
+      });
+      for (const { content, structuredContent } of calls) {
+        const block = content[0];
+        const json = block?.type === 'text' && /^```json\n([\s\S]+?)\n```/u.exec(block.text)?.[1];
+        if (!json) throw new Error('Expected a lossless JSON response');
+        expect(JSON.parse(json)).toEqual(structuredContent);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

@@ -269,6 +269,40 @@ describe('parliament mirror tool contracts', () => {
     });
   });
 
+  it('resolves common party aliases and rejects unknown and ambiguous speech selectors', async () => {
+    assertError(
+      await runToolContract(searchSpeechesTool, { party: 'ZZZ-unlisted' }),
+      JsonRpcErrorCode.ServiceUnavailable,
+      'mirror_initializing',
+    );
+    await archive.mirror.runSync({ mode: 'init' });
+    const result = await runToolContract(searchSpeechesTool, {
+      party: 'Liberal',
+      speaker: 'A1',
+      until: '2023-12-31',
+    });
+    roundTrip(result);
+    expect(result.structuredContent).toMatchObject({
+      rows: [{ id: `representatives/${earlyHouse}.1.1`, party: 'Liberal Party of Australia' }],
+      total: 1,
+    });
+    const empty = await runToolContract(searchSpeechesTool, {
+      party: 'Liberal',
+      speaker: 'A1',
+      from: '2024-01-01',
+    });
+    roundTrip(empty);
+    expect(empty.structuredContent).toMatchObject({ rows: [], total: 0 });
+    for (const [party, reason] of [
+      ['ZZZ-unlisted', 'unknown_party'],
+      ['Country Liberal Party', 'ambiguous_party'],
+    ]) {
+      const error = await runToolContract(searchSpeechesTool, { party });
+      assertError(error, JsonRpcErrorCode.ValidationError, reason);
+      expect(contentText(error)).toMatch(/auparl_list_reference.*parties/u);
+    }
+  });
+
   it('reports the 100-row cap and stable continuation and empty offsets', async () => {
     await archive.mirror.runSync({ mode: 'init' });
     const filter = { from: lateHouse, until: lateHouse, house: 'representatives' } as const;
@@ -279,17 +313,23 @@ describe('parliament mirror tool contracts', () => {
     expect(firstPage).toMatchObject({
       total: 108,
       next_offset: 100,
-      notices: [expect.stringContaining('limited to 100')],
+      notices: [
+        'This page is limited to 100 records. Follow the continuation for additional records.',
+      ],
     });
     expect(firstPage.rows.at(-1)?.id).toBe(`representatives/${lateHouse}.3.96`);
 
-    const next = await runToolContract(searchSpeechesTool, { ...filter, offset: 100 });
+    const next = await runToolContract(searchSpeechesTool, { ...filter, offset: 100, limit: 110 });
     roundTrip(next);
     const nextPage = searchSpeechesTool.output.parse(next.structuredContent);
     expect(nextPage.rows.map(({ id }) => id)).toEqual(
       Array.from({ length: 8 }, (_, index) => `representatives/${lateHouse}.3.${index + 97}`),
     );
-    expect(nextPage).toMatchObject({ total: 108, next_offset: null });
+    expect(nextPage).toMatchObject({
+      total: 108,
+      next_offset: null,
+      notices: ['This page is limited to 100 records.'],
+    });
 
     const past = await runToolContract(searchSpeechesTool, { ...filter, offset: 200 });
     roundTrip(past);

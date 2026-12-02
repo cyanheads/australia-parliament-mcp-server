@@ -3,11 +3,13 @@ import { XMLParser } from 'fast-xml-parser';
 import { SyntaxValidator } from 'fast-xml-validator';
 import Papa from 'papaparse';
 import { z } from 'zod';
+import { historicalPhids } from './historical-crosswalk.js';
 import { memberHouseSchema, presidingOffices, type SeatTerm } from './member-types.js';
 
 const prefix = 'uk.org.publicwhip/';
 const personId = z.string().regex(/^uk\.org\.publicwhip\/person\/[1-9]\d*$/);
 const termId = z.string().regex(/^uk\.org\.publicwhip\/(?:member|lord)\/[1-9]\d*$/);
+const phidSchema = z.string().regex(/^[A-Z0-9]+$/i);
 const peopleSchema = z.object({
   people: z.object({
     person: z
@@ -116,13 +118,14 @@ export function parseOpenAustralia(files: {
       throw new Error('OpenAustralia crosswalk does not match people.xml');
     observed.add(id);
     const phid = rawPhid.trim();
-    if (phid && phid !== '0' && phid !== '14')
-      person.phid = z
-        .string()
-        .regex(/^[A-Z0-9]+$/i)
-        .parse(phid);
+    if (phid && phid !== '0' && phid !== '14') person.phid = phidSchema.parse(phid);
   }
   if (observed.size !== people.size) throw new Error('OpenAustralia crosswalk is missing people');
+
+  // The CSV assigns Dawkins's Fremantle terms to Brown. Correct only that published assignment.
+  const dawkins = people.get('person/10698');
+  if (dawkins?.phid?.toUpperCase() === '5A5') dawkins.phid = null;
+  for (const [id, person] of people) person.phid ??= historicalPhids.get(id) ?? null;
 
   for (const xml of [files.representatives, files.senators]) {
     for (const row of membersSchema.parse(parseXml(xml)).members.member) {

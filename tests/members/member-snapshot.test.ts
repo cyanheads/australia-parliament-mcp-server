@@ -185,6 +185,35 @@ describe('member snapshot', () => {
     });
   }, 10_000);
 
+  it('serves a verified stale snapshot until the failed-refresh backoff expires', async () => {
+    const monotonic = vi.spyOn(performance, 'now').mockReturnValue(10);
+    const fetch = stubFetch();
+    const service = new MembersService(cache);
+    vi.setSystemTime(new Date('2026-12-01T04:00:00Z'));
+    const fresh = await service.snapshot(request());
+    expect(fresh.history('B2')?.name).toBe('Ben McKay');
+    const individuals = routes.get(`${handbookUrl}individuals`);
+    if (!individuals) throw new Error('Missing fixture route for individuals');
+    vi.setSystemTime(new Date('2026-12-02T04:00:00Z'));
+    routes.set(`${handbookUrl}individuals`, () => new Response(null, { status: 404 }));
+    const stale = await service.snapshot(request());
+    expect(stale.notices).toEqual([expect.stringContaining('last verified snapshot')]);
+    expect(stale.fetched_at).toBe(fresh.fetched_at);
+    fetch.mockClear();
+    await expect(service.snapshot(request())).resolves.toBe(stale);
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(service.snapshot(AbortSignal.abort())).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    routes.set(`${handbookUrl}individuals`, individuals);
+    vi.setSystemTime(new Date('2026-12-02T04:01:00Z'));
+    monotonic.mockReturnValue(60_010);
+    const recovered = await service.snapshot(request());
+    expect(recovered.notices).toEqual([]);
+    expect(recovered.fetched_at).toBe('2026-12-02T04:01:00.000Z');
+    expect(recovered.history('B2')?.name).toBe('Ben McKay');
+  });
+
   it('rejects an off-origin OData continuation and recovers a corrupt cache on successful retry', async () => {
     await writeFile(cache, '{');
     const individuals = routes.get(`${handbookUrl}individuals`);

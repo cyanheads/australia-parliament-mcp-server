@@ -9,10 +9,12 @@ import {
 } from '../../../services/members/member-types.js';
 import { getMembersService } from '../../../services/members/members-service.js';
 import { getMirrorService } from '../../../services/mirror/mirror-service.js';
+import { hansardCoverageNotice } from '../sitting-selector.js';
 import {
   annotations,
   creditSchema,
   formatRecords,
+  hansardCredit,
   memberCredit,
   optionalField,
 } from '../tool-fields.js';
@@ -89,12 +91,19 @@ const coverage = z
           .object({
             house: HouseSchema,
             date: z.iso.date().describe('Date of the affected sitting.'),
-            reason: z.string().describe('Reason this sitting failed to load.'),
+            reason: z.string().describe('Latest sync problem for this sitting.'),
+            loaded: z.boolean().describe('Whether parsed Hansard is available in the mirror.'),
+            venue_known: z
+              .boolean()
+              .nullable()
+              .describe(
+                'Whether the split is known for loaded House Hansard, or null if inapplicable.',
+              ),
           })
-          .describe('A sitting that failed to load.'),
+          .describe('One sitting with a reported sync problem.'),
       )
       .nullable()
-      .describe('Known sitting load failures, or null when the mirror is disabled.'),
+      .describe('Latest per-sitting sync issues, or null when the mirror is disabled.'),
     handbook_fetched_at: z.string().describe('When the current Handbook snapshot was retrieved.'),
     handbook_cache_age_seconds: z
       .number()
@@ -127,7 +136,7 @@ const topic = z.enum([
 ]);
 export const listReferenceTool = tool('auparl_list_reference', {
   description:
-    'Look up accepted house, party, electorate, state and parliament values, search syntax, identifier formats, sitting dates or source coverage. For sitting_days provide a house and year. Coverage reports the latest sittings, failed loads, unknown venues and Handbook refresh.',
+    'Look up accepted house, party, electorate, state and parliament values, search syntax, identifier formats, sitting dates or source coverage. For sitting_days provide a house and year. Coverage reports the latest sittings, per-sitting sync issues, unknown venues and Handbook refresh.',
   annotations,
   input: z.object({
     topic: topic.describe('Reference table or lookup guide.'),
@@ -220,11 +229,17 @@ export const listReferenceTool = tool('auparl_list_reference', {
           recovery: { hint: `Supply ${missing} for topic sitting_days.` },
         });
       }
-      const listing = await cachedSittingListing(input.house, ctx.signal);
+      const beforeCoverage = `${String(input.year).padStart(4, '0')}-12-31` < COVERAGE_START;
+      const listing = beforeCoverage ? [] : await cachedSittingListing(input.house, ctx.signal);
+      if (beforeCoverage) base.notices.push(hansardCoverageNotice);
       const dates = listing
         .map((day) => day.date)
         .filter((date) => Number(date.slice(0, 4)) === input.year);
-      return { ...base, data: { house: input.house, year: input.year, dates } };
+      return {
+        ...base,
+        attribution: hansardCredit,
+        data: { house: input.house, year: input.year, dates },
+      };
     }
     if (input.house || input.year !== undefined) {
       const unexpected = [input.house && 'house', input.year !== undefined && 'year']
@@ -263,6 +278,7 @@ export const listReferenceTool = tool('auparl_list_reference', {
         ]);
         return {
           ...base,
+          attribution: `${hansardCredit} ${memberCredit}`,
           data: {
             start: COVERAGE_START,
             scope:

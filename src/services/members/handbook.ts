@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import type { MemberData, MemberHistory, SeatTerm } from './member-types.js';
 import type { parseOpenAustralia } from './open-australia.js';
+import { parliamentBounds } from './parliament-bounds.js';
 
 const text = z.string().nullish();
 const day = z.union([z.iso.date(), z.literal('')]).nullish();
@@ -26,6 +27,7 @@ const individual = z.object({
   Electorate: text,
   SenateState: text,
   State: text,
+  RepresentedStates: strings,
   MPorSenator: strings,
   InCurrentParliament: z.enum(['True', 'False']),
   ServiceHistory_Start: day,
@@ -154,9 +156,7 @@ function parliamentNumbers(
 ) {
   return parliaments
     .filter((p, index) => {
-      const start = p.election ?? p.opening;
-      const next = parliaments[index + 1];
-      const end = next?.election ?? next?.opening;
+      const { start, endExclusive: end } = parliamentBounds(p, parliaments[index + 1]);
       return (
         (!represented || represented.includes(p.number)) &&
         (!period.from || !end || period.from < end) &&
@@ -166,7 +166,44 @@ function parliamentNumbers(
     .map((p) => p.number);
 }
 
-function officialService(raw: Handbook['individuals'][number], references: References): Service[] {
+function senateState(
+  raw: Handbook['individuals'][number],
+  period: Pick<Service, 'from' | 'until'>,
+  terms: readonly SeatTerm[],
+  stateNames: ReadonlyMap<string, string>,
+  currentSenate: boolean,
+): string | null {
+  const official = tidy(raw.SenateState);
+  if (official) return stateNames.get(fold(official)) ?? official;
+  let dated: string | undefined;
+  for (const term of terms) {
+    if (
+      term.house !== 'senate' ||
+      !term.from ||
+      !period.from ||
+      (period.until && term.from > period.until) ||
+      (term.until && period.from > term.until)
+    )
+      continue;
+    const state = stateNames.get(fold(term.state));
+    if (!state) continue;
+    if (dated && dated !== state) return null;
+    dated = state;
+  }
+  if (dated) return dated;
+  if (!currentSenate || period.until !== null) return null;
+  const current = stateNames.get(fold(raw.State));
+  return current && raw.RepresentedStates?.some((state) => stateNames.get(fold(state)) === current)
+    ? current
+    : null;
+}
+
+function officialService(
+  raw: Handbook['individuals'][number],
+  parliaments: References['parliaments'],
+  terms: readonly SeatTerm[],
+  stateNames: ReadonlyMap<string, string>,
+): Service[] {
   const represented = raw.RepresentedParliaments ?? [];
   const house = (raw.ElectorateService ?? []).map((row): Service => {
     const period = { from: tidy(row.ServiceStart), until: endDate(row.ServiceEnd) };
@@ -175,10 +212,12 @@ function officialService(raw: Handbook['individuals'][number], references: Refer
       house: 'representatives',
       electorate: tidy(row.Electorate),
       state: tidy(row.State),
-      parliaments: parliamentNumbers(period, references.parliaments, represented),
+      parliaments: parliamentNumbers(period, parliaments, represented),
     };
   });
   const senate: Service[] = [];
+  const currentSenate =
+    raw.InCurrentParliament === 'True' && house.every((entry) => entry.until !== null);
   if (raw.MPorSenator?.includes('Senator')) {
     for (const row of raw.PartyParliamentaryService ?? []) {
       const period = {
@@ -201,8 +240,8 @@ function officialService(raw: Handbook['individuals'][number], references: Refer
         ...period,
         house: 'senate',
         electorate: null,
-        state: tidy(raw.SenateState),
-        parliaments: parliamentNumbers(period, references.parliaments, represented),
+        state: senateState(raw, period, terms, stateNames, currentSenate),
+        parliaments: parliamentNumbers(period, parliaments, represented),
       });
     }
   }
@@ -262,8 +301,9 @@ export function normalizeHandbook(
   const byPhid = new Map<string, string>();
   for (const [id, person] of people) {
     if (!person.phid) continue;
-    if (byPhid.has(person.phid)) throw new Error('Duplicate PHID in OpenAustralia crosswalk');
-    byPhid.set(person.phid, id);
+    const key = fold(person.phid);
+    if (byPhid.has(key)) throw new Error('Duplicate PHID in OpenAustralia crosswalk');
+    byPhid.set(key, id);
   }
   const partiesById = new Map(references.parties.map((entry) => [entry.id, entry]));
   const stateNames = new Map(
@@ -299,10 +339,11 @@ export function normalizeHandbook(
     };
   };
   const members = raw.individuals.map((row): MemberHistory => {
-    const personId = byPhid.get(row.PHID);
+    const personId = byPhid.get(fold(row.PHID));
     const oa = personId ? people.get(personId) : undefined;
-    const service = officialService(row, references);
-    const seatTerms = (oa?.terms ?? []).map((term) => addState(term, service));
+    const terms = oa?.terms ?? [];
+    const service = officialService(row, references.parliaments, terms, stateNames);
+    const seatTerms = terms.map((term) => addState(term, service));
     const current = row.InCurrentParliament === 'True';
     const summary = current
       ? (service.find((entry) => entry.until === null) ?? service[0])

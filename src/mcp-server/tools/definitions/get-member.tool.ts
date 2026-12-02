@@ -77,7 +77,15 @@ export const getMemberTool = tool('auparl_get_member', {
     },
   ],
   async handler({ ids }, ctx) {
-    if (ids.some((id) => !memberIdSchema.safeParse(id).success)) throw ctx.fail('invalid_id');
+    const invalidPositions = ids.flatMap((id, index) =>
+      memberIdSchema.safeParse(id).success ? [] : [index],
+    );
+    if (invalidPositions.length) {
+      throw ctx.fail(
+        'invalid_id',
+        `Expected a PHID or a prefixed OpenAustralia identifier at zero-based positions ${invalidPositions.join(', ')} in ids.`,
+      );
+    }
     const snapshot = await getMembersService().snapshot(ctx.signal);
     const mirror = getMirrorService();
     const notices = [...snapshot.notices];

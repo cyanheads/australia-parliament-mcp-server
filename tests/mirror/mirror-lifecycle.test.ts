@@ -29,6 +29,27 @@ const senateFile = `${parsedSenate}${senateDay}.xml`;
 const changed = '2024-06-07 11:20';
 
 describe('Hansard mirror lifecycle', () => {
+  it('explains a sitting-days request wholly before archive coverage', async () => {
+    const archive = await setupArchive();
+    try {
+      const result = await runToolContract(listReferenceTool, {
+        topic: 'sitting_days',
+        house: 'representatives',
+        year: 2005,
+      });
+      expect(result.structuredContent).toMatchObject({
+        data: { house: 'representatives', year: 2005, dates: [] },
+        notices: ['Hansard coverage begins on 2006-02-07.'],
+      });
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining('Hansard coverage begins on 2006-02-07.'),
+      });
+      expect(archive.requests).toEqual([]);
+    } finally {
+      await archive.close();
+    }
+  });
+
   it('requires 12 GiB free before requesting the archive for an empty import', async () => {
     const archive = await setupArchive();
     try {
@@ -82,8 +103,20 @@ describe('Hansard mirror lifecycle', () => {
             latest_loaded: { representatives: lateHouse, senate: senateDay },
             unknown_venue_days: 2,
             failed_days: [
-              { house: 'representatives', date: earlyHouse, reason },
-              { house: 'representatives', date: lateHouse, reason },
+              {
+                house: 'representatives',
+                date: earlyHouse,
+                reason,
+                loaded: true,
+                venue_known: false,
+              },
+              {
+                house: 'representatives',
+                date: lateHouse,
+                reason,
+                loaded: true,
+                venue_known: false,
+              },
             ],
           },
         });
@@ -104,8 +137,18 @@ describe('Hansard mirror lifecycle', () => {
         expect(await mirror.status()).toMatchObject({
           unknown_venue_days: 1,
           failed_days: [
-            { date: earlyHouse, reason: 'original_upstream_unavailable' },
-            { date: lateHouse, reason: 'original_upstream_unavailable' },
+            {
+              date: earlyHouse,
+              reason: 'original_upstream_unavailable',
+              loaded: true,
+              venue_known: true,
+            },
+            {
+              date: lateHouse,
+              reason: 'original_upstream_unavailable',
+              loaded: true,
+              venue_known: false,
+            },
           ],
         });
 
@@ -230,7 +273,14 @@ describe('Hansard mirror lifecycle', () => {
       await mirror.runSync({ mode: 'refresh' });
       expect(await mirror.status()).toMatchObject({
         unknown_venue_days: 0,
-        failed_days: [{ date: earlyHouse, reason: 'original_unresolved_venue' }],
+        failed_days: [
+          {
+            date: earlyHouse,
+            reason: 'original_unresolved_venue',
+            loaded: true,
+            venue_known: true,
+          },
+        ],
       });
       expect((await mirror.lookup(earlyKey))?.speeches[2]?.venue).toBe('chamber');
       routes.set(originalHouse, () => listing({ [earlyHouse]: changed, [lateHouse]: modified }));
@@ -242,7 +292,9 @@ describe('Hansard mirror lifecycle', () => {
       await mirror.runSync({ mode: 'refresh' });
       expect(await mirror.status()).toMatchObject({
         ready: true,
-        failed_days: [{ date: earlyHouse, reason: 'parsed_upstream_format' }],
+        failed_days: [
+          { date: earlyHouse, reason: 'parsed_upstream_format', loaded: true, venue_known: true },
+        ],
       });
       const members = await getMembersService().snapshot(new AbortController().signal);
       const query = { from: earlyHouse, until: earlyHouse, query: 'Opening', limit: 10, offset: 0 };
@@ -285,7 +337,13 @@ describe('Hansard mirror lifecycle', () => {
         latest_loaded: { senate: null },
         latest_attempted: { senate: senateDay },
         failed_days: expect.arrayContaining([
-          { house: 'senate', date: senateDay, reason: 'parsed_upstream_unavailable' },
+          {
+            house: 'senate',
+            date: senateDay,
+            reason: 'parsed_upstream_unavailable',
+            loaded: false,
+            venue_known: null,
+          },
         ]),
       });
       routes.set(

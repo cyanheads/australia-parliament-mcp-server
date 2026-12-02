@@ -64,7 +64,7 @@ export const creditSchema = z
   .describe('Source attribution, applicable licenses, and any format conversion.');
 
 /** The JSON block round-trips multiline speech and table values. Source URLs also render as links. */
-export function formatRecords(result: object) {
+export function formatRecords(result: object, { compact = false } = {}) {
   const urls = new Set<string>();
   const json = JSON.stringify(
     result,
@@ -72,7 +72,7 @@ export function formatRecords(result: object) {
       if (typeof value === 'string' && /^https?:\/\/[^\s]+$/u.test(value)) urls.add(value);
       return value;
     },
-    2,
+    compact ? undefined : 2,
   );
   const content = markdown().codeBlock(json, 'json');
   for (const url of urls) content.paragraph(markdownLink(url, url));
@@ -83,7 +83,9 @@ export function pageNotices(limit: number, offset: number, total: number): strin
   const notices: string[] = [];
   if (limit > 100)
     notices.push(
-      'This page is limited to 100 records. Follow the continuation for additional records.',
+      offset + 100 < total
+        ? 'This page is limited to 100 records. Follow the continuation for additional records.'
+        : 'This page is limited to 100 records.',
     );
   if (offset > 0 && offset >= total)
     notices.push(`Offset ${offset} is past the last record. The filtered total is ${total}.`);

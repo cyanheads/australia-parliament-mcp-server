@@ -12,14 +12,13 @@ import { MemberSnapshot } from './member-snapshot.js';
 import { type MemberData, memberDataSchema } from './member-types.js';
 import { parseOpenAustralia } from './open-australia.js';
 
-export type { MemberSnapshot } from './member-snapshot.js';
-
 const handbook = 'https://handbookapi.aph.gov.au/api/';
 const oa = 'https://data.openaustralia.org.au/members/';
 const crosswalk =
   'https://raw.githubusercontent.com/openaustralia/openaustralia-parser/master/data/people.csv';
 
 const refreshTimeoutMs = 120_000;
+const failedRefreshBackoffMs = 60_000;
 // Observed individuals data is about 7 MB and 1,900 rows. Allow growth across all seven collections.
 const collectionLimits = { pages: 128, bytes: 64 * 1024 * 1024, rows: 50_000 };
 const collectionEnvelope = z.object({
@@ -27,6 +26,8 @@ const collectionEnvelope = z.object({
   '@odata.nextLink': z.string().min(1).optional(),
 });
 type CollectionIntake = typeof collectionLimits;
+type HandbookEntity = keyof typeof handbookEntities;
+type HandbookRow<K extends HandbookEntity> = z.output<(typeof handbookEntities)[K]>;
 
 function collectionLimit(): never {
   throw serviceUnavailable('The Handbook collections exceeded the member refresh intake limit.', {
@@ -49,15 +50,14 @@ async function body(url: string, signal: AbortSignal): Promise<string> {
   return result.text;
 }
 
-async function collection<T extends z.ZodType>(
-  entity: keyof typeof handbookEntities,
-  schema: T,
+async function collection<K extends HandbookEntity>(
+  entity: K,
   signal: AbortSignal,
   intake: CollectionIntake,
-): Promise<z.output<T>[]> {
+): Promise<HandbookRow<K>[]> {
   const first = new URL(entity, handbook);
-  const pageRows = z.array(schema);
-  const rows: z.output<T>[] = [];
+  const pageRows = z.array(handbookEntities[entity]);
+  const rows: HandbookRow<K>[] = [];
   const visited = new Set<string>();
   let url: URL | undefined = first;
   while (url) {
@@ -90,7 +90,6 @@ async function collection<T extends z.ZodType>(
 }
 
 async function loadSources(day: string, signal: AbortSignal): Promise<MemberData> {
-  const e = handbookEntities;
   const intake: CollectionIntake = { pages: 0, bytes: 0, rows: 0 };
   const [
     individuals,
@@ -106,13 +105,13 @@ async function loadSources(day: string, signal: AbortSignal): Promise<MemberData
     senators,
     csv,
   ] = await Promise.all([
-    collection('individuals', e.individuals, signal, intake),
-    collection('ministryrecords', e.ministryrecords, signal, intake),
-    collection('shadowministryrecords', e.shadowministryrecords, signal, intake),
-    collection('parties', e.parties, signal, intake),
-    collection('electorates', e.electorates, signal, intake),
-    collection('states', e.states, signal, intake),
-    collection('parliaments', e.parliaments, signal, intake),
+    collection('individuals', signal, intake),
+    collection('ministryrecords', signal, intake),
+    collection('shadowministryrecords', signal, intake),
+    collection('parties', signal, intake),
+    collection('electorates', signal, intake),
+    collection('states', signal, intake),
+    collection('parliaments', signal, intake),
     body(`${handbook}endpointservice`, signal),
     body(`${oa}people.xml`, signal),
     body(`${oa}representatives.xml`, signal),
@@ -145,7 +144,7 @@ async function loadSources(day: string, signal: AbortSignal): Promise<MemberData
   });
 }
 
-type Cached = { data: MemberData; snapshot: MemberSnapshot };
+type Cached = { data: MemberData; snapshot: MemberSnapshot; retryAfterMs?: number };
 type Refresh = { controller: AbortController; promise: Promise<MemberSnapshot>; callers: number };
 
 /** A process-local snapshot loader backed by an atomically replaced cache file. */
@@ -251,9 +250,16 @@ export class MembersService {
       controller.signal.throwIfAborted();
       controller.abort(error);
       if (error instanceof McpError && this.#cached) {
-        return new MemberSnapshot(this.#cached.data, [
+        const { data } = this.#cached;
+        const snapshot = new MemberSnapshot(data, [
           'Member sources could not be refreshed. The last verified snapshot is in use.',
         ]);
+        this.#cached = {
+          data,
+          snapshot,
+          retryAfterMs: performance.now() + failedRefreshBackoffMs,
+        };
+        return snapshot;
       }
       throw error;
     } finally {
@@ -265,7 +271,10 @@ export class MembersService {
   async snapshot(signal: AbortSignal): Promise<MemberSnapshot> {
     signal.throwIfAborted();
     const day = refreshDay(new Date());
-    if (this.#cached && this.#cached.data.refresh_day >= day) return this.#cached.snapshot;
+    const cached = this.#cached;
+    if (cached && cached.data.refresh_day >= day) return cached.snapshot;
+    if (cached?.retryAfterMs !== undefined && performance.now() < cached.retryAfterMs)
+      return cached.snapshot;
     if (!this.#refresh || this.#refresh.controller.signal.aborted) {
       const controller = new AbortController();
       const refresh: Refresh = {

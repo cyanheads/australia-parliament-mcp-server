@@ -5,8 +5,8 @@ import { configurationError, serviceUnavailable } from '@cyanheads/mcp-ts-core/e
 import { defineMirror, type MirrorRunOptions } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
 import { DateSchema, HouseSchema, SittingDaySchema, type SittingKey } from '../hansard/types.js';
+import type { MemberSnapshot } from '../members/member-snapshot.js';
 import type { PersonIdentity } from '../members/member-types.js';
-import type { MemberSnapshot } from '../members/members-service.js';
 import { createMirrorReadProcess } from './mirror-read-process.js';
 import {
   memberStats,
@@ -21,7 +21,16 @@ import { syncSittings } from './sync-sittings.js';
 
 const minimumInitialFreeGiB = 12;
 const syncDeadlineMs = 2 * 60 * 60 * 1000;
-const failureRows = z.array(z.object({ house: HouseSchema, date: DateSchema, reason: z.string() }));
+const sqliteBoolean = z.union([z.literal(0), z.literal(1)]).transform((value) => value === 1);
+const failureRows = z.array(
+  z.object({
+    house: HouseSchema,
+    date: DateSchema,
+    reason: z.string(),
+    loaded: sqliteBoolean,
+    venue_known: sqliteBoolean.nullable(),
+  }),
+);
 const latestRows = z.array(
   z.object({ house: HouseSchema, attempted: DateSchema, loaded: DateSchema.nullable() }),
 );
@@ -60,7 +69,9 @@ function createMirrorService(path: string) {
       const failed_days = failureRows.parse(
         db
           .prepare(`
-        SELECT house, date, failure AS reason FROM sittings WHERE failure IS NOT NULL ORDER BY house, date
+        SELECT house, date, failure AS reason, document IS NOT NULL AS loaded,
+          CASE WHEN house = 'representatives' AND document IS NOT NULL THEN venue_known END AS venue_known
+        FROM sittings WHERE failure IS NOT NULL ORDER BY house, date
       `)
           .all(),
       );

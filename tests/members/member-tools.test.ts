@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { getMemberTool } from '@/mcp-server/tools/definitions/get-member.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { searchMembersTool } from '@/mcp-server/tools/definitions/search-members.tool.js';
+import { memberDataSchema } from '@/services/members/member-types.js';
 import { getMembersService, initMembersService } from '@/services/members/members-service.js';
 import {
   createParliamentSources,
@@ -153,7 +154,7 @@ describe('member and reference tool contracts', () => {
         house: 'senate',
         state: 'qld',
         parliament: 46,
-        party: 'ind',
+        party: 'LIB',
       }),
       {
         rows: [{ phid: 'A1', name: 'Ada McKay', sitting_now: true }],
@@ -188,6 +189,157 @@ describe('member and reference tool contracts', () => {
 
   it('documents complete name words', () => {
     expect(searchMembersTool.input.shape.name.description).toContain('complete name words');
+  });
+
+  it('keeps latest-party cards and party-only filtering without extra appointment fields', async () => {
+    const result = await runToolContract(searchMembersTool, { name: 'Ada', party: 'IND' });
+    expectData(result, { rows: [{ phid: 'A1', party: 'Independent' }], total: 1 });
+    const [card] = searchMembersTool.output.parse(result.structuredContent).rows;
+    expect(card).not.toHaveProperty('ministries');
+    expect(card).not.toHaveProperty('shadow_ministries');
+  });
+
+  it('resolves the Liberal alias in an existing v1 cache and reports unknown or ambiguous parties', async () => {
+    expectData(await runToolContract(searchMembersTool, { party: ' Liberal ', name: 'Ben' }), {
+      rows: [{ phid: 'B2' }],
+      total: 1,
+    });
+    expectData(await runToolContract(searchMembersTool, { party: 'LIB', name: 'Missing' }), {
+      rows: [],
+      total: 0,
+    });
+    for (const [party, reason, hint] of [
+      [
+        'ZZZ-unlisted',
+        'unknown_party',
+        'Use auparl_list_reference with topic parties to find a supported party.',
+      ],
+      [
+        'Country Liberal Party',
+        'ambiguous_party',
+        'Use a specific federal party listed in auparl_list_reference topic parties.',
+      ],
+    ]) {
+      expectError(
+        await runToolContract(searchMembersTool, { party }),
+        JsonRpcErrorCode.ValidationError,
+        reason,
+        hint,
+      );
+    }
+  });
+
+  it('matches party on the selected service and parliament without replacing the latest card party', async () => {
+    const input = { name: 'Ada', parliament: 46, house: 'senate' };
+    expectData(await runToolContract(searchMembersTool, { ...input, party: 'LIB' }), {
+      rows: [{ phid: 'A1', party: 'Independent' }],
+      total: 1,
+    });
+    expectData(await runToolContract(searchMembersTool, { ...input, party: 'IND' }), {
+      rows: [],
+      total: 0,
+    });
+    expectData(
+      await runToolContract(searchMembersTool, {
+        name: 'Cara',
+        parliament: 46,
+        house: 'representatives',
+        party: 'LIB',
+      }),
+      {
+        rows: [{ person_id: 'person/10003' }],
+        total: 1,
+      },
+    );
+  });
+
+  it('returns matching portfolio records on both surfaces and preserves page totals', async () => {
+    const input = { office: 'Minister Education', office_date: '2023-01-01', limit: 101 };
+    expectData(await runToolContract(searchMembersTool, input), {
+      rows: [
+        {
+          phid: 'A1',
+          ministries: [
+            { role: 'Minister', portfolio: 'Education', from: '2022-05-21', until: '2023-01-01' },
+          ],
+          shadow_ministries: [],
+        },
+      ],
+      total: 1,
+      next_offset: null,
+      notices: [expect.stringContaining('limited to 100')],
+    });
+    expectData(await runToolContract(searchMembersTool, { ...input, offset: 1, limit: 1 }), {
+      rows: [],
+      total: 1,
+      next_offset: null,
+      notices: [expect.stringContaining('Offset 1')],
+    });
+    for (const filters of [
+      { ...input, office_date: '2023-01-02' },
+      { office: 'Shadow Education' },
+      { office: 'Educ' },
+    ]) {
+      expectData(await runToolContract(searchMembersTool, filters), { rows: [], total: 0 });
+    }
+    expectError(
+      await runToolContract(searchMembersTool, { office_date: '2022-05-21' }),
+      JsonRpcErrorCode.ValidationError,
+      'office_date_without_office',
+      'Supply office words along with the office date.',
+    );
+    expectError(
+      await runToolContract(searchMembersTool, { office: 'Minister', office_date: '2023-02-29' }),
+      JsonRpcErrorCode.ValidationError,
+      'invalid_date',
+      'Use a real calendar date in YYYY-MM-DD format.',
+    );
+    expectError(
+      await runToolContract(searchMembersTool, { office: '???' }),
+      JsonRpcErrorCode.ValidationError,
+      'invalid_office',
+      'Supply complete words from an appointment title or portfolio.',
+    );
+  });
+
+  it('paginates role-only appointments and keeps uncertain boundary dates out of exact-day matches', async () => {
+    const snapshot = memberDataSchema.parse(
+      JSON.parse(await readFile(join(directory, 'members.json'), 'utf8')),
+    );
+    const sample = snapshot.members.find(({ phid }) => phid === 'A1');
+    if (!sample?.shadow_ministries[0]) throw new Error('Missing test shadow appointment');
+    const appointment = {
+      ...sample.shadow_ministries[0],
+      role: 'Shadow Treasurer',
+      portfolio: null,
+      from: '2020-02',
+      until: '2022',
+    };
+    for (const member of snapshot.members) member.shadow_ministries = [appointment];
+    const cachePath = join(directory, 'office-pagination.json');
+    await writeFile(cachePath, JSON.stringify(snapshot));
+    initMembersService(cachePath);
+
+    const input = { office: 'Shadow Treasurer', office_date: '2020-02-29' };
+    const first = await runToolContract(searchMembersTool, { ...input, limit: 120 });
+    expectData(first, {
+      total: 103,
+      next_offset: 100,
+      notices: [expect.stringContaining('limited to 100')],
+    });
+    expect(searchMembersTool.output.parse(first.structuredContent).rows).toHaveLength(100);
+    const tail = await runToolContract(searchMembersTool, { ...input, offset: 100 });
+    expectData(tail, { total: 103, next_offset: null });
+    const { rows } = searchMembersTool.output.parse(tail.structuredContent);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.shadow_ministries).toEqual([appointment]);
+
+    for (const office_date of ['2020-02-28', '2022-01-02']) {
+      expectData(await runToolContract(searchMembersTool, { ...input, office_date }), {
+        rows: [],
+        total: 0,
+      });
+    }
   });
 
   it('recommends complete words after a partial match fails', async () => {
@@ -297,12 +449,24 @@ describe('member and reference tool contracts', () => {
       ],
       deferred_ids: [],
     });
+    const malformed = await runToolContract(getMemberTool, {
+      ids: ['bad id!', ...ids, 'member/0'],
+    });
     expectError(
-      await runToolContract(getMemberTool, { ids: [...ids, 'member/0'] }),
+      malformed,
       JsonRpcErrorCode.ValidationError,
       'invalid_id',
       'Inspect topic id_formats in auparl_list_reference and retry.',
     );
+    const positions = 'zero-based positions 0, 28 in ids';
+    expect(malformed.structuredContent).toMatchObject({
+      error: { message: expect.stringContaining(positions) },
+    });
+    expect(malformed.content[0]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining(positions),
+    });
+    expect(JSON.stringify(malformed)).not.toContain('bad id!');
   });
 
   it.each([
@@ -338,7 +502,7 @@ describe('member and reference tool contracts', () => {
           expect.objectContaining({
             id: 4,
             abbreviation: 'LIB',
-            aliases: ['Liberal Party', 'Country Liberal Party'],
+            aliases: ['Liberal Party', 'Liberal'],
           }),
           expect.objectContaining({ id: 19, name: 'Independent' }),
         ],
@@ -384,6 +548,7 @@ describe('member and reference tool contracts', () => {
     routes.set(senate, () => listing('2026-11-27'));
     expectData(await runToolContract(listReferenceTool, input), {
       topic: 'sitting_days',
+      attribution: expect.stringMatching(/^Parliament of Australia Hansard, converted from XML/),
       data: { house: 'representatives', year: 2026, dates: ['2026-11-25', '2026-11-26'] },
     });
     expectData(await runToolContract(listReferenceTool, { ...input, year: 2000 }), {
@@ -391,6 +556,9 @@ describe('member and reference tool contracts', () => {
     });
     expectData(await runToolContract(listReferenceTool, { topic: 'coverage' }), {
       topic: 'coverage',
+      attribution: expect.stringMatching(
+        /^Parliament of Australia Hansard, converted from XML.*Parliamentary Handbook, Parliament of Australia/,
+      ),
       data: {
         start: '2006-02-07',
         latest_source: { representatives: '2026-11-26', senate: '2026-11-27' },

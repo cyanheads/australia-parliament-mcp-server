@@ -38,7 +38,9 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
     venue: optionalField(z.enum(['chamber', 'federation_chamber'])).describe(
       'House venue, excluding days whose venue could not be established.',
     ),
-    party: optionalField(z.string().trim()).describe('Party of the speaker at the sitting date.'),
+    party: optionalField(z.string().trim()).describe(
+      'Party of the speaker on the sitting date. Use a name, abbreviation or alias from auparl_list_reference.',
+    ),
     talk_type: optionalField(z.enum(['speech', 'continuation', 'interjection'])).describe(
       'Speech kind. Omit to include speeches and continuations.',
     ),
@@ -60,6 +62,20 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
     attribution: creditSchema,
   }),
   errors: [
+    {
+      reason: 'unknown_party',
+      code: JsonRpcErrorCode.ValidationError,
+      thrownBy: 'service',
+      when: 'The party selector does not match a supported name or abbreviation.',
+      recovery: 'Use auparl_list_reference with topic parties to find a supported party.',
+    },
+    {
+      reason: 'ambiguous_party',
+      code: JsonRpcErrorCode.ValidationError,
+      thrownBy: 'service',
+      when: 'Country Liberal Party affiliation cannot be isolated from federal party-room records.',
+      recovery: 'Use a specific federal party listed in auparl_list_reference topic parties.',
+    },
     {
       reason: 'mirror_busy',
       code: JsonRpcErrorCode.ServiceUnavailable,

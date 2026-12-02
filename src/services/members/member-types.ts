@@ -37,14 +37,14 @@ const party = {
 };
 
 /** Dated affiliation with presiding offices reported separately. */
-export const partyAtDateSchema = z.object({
+const partyAtDateSchema = z.object({
   ...party,
   office_code: z.string().nullable().describe('Presiding office code, if present.'),
 });
 export type PartyAtDate = z.infer<typeof partyAtDateSchema>;
 
 /** A single seat term from OpenAustralia, including party changes. */
-export const seatTermSchema = z
+const seatTermSchema = z
   .object({
     id: z.string().describe('OpenAustralia seat-term ID.'),
     person_id: z.string().describe('OpenAustralia person ID across terms.'),
@@ -82,6 +82,11 @@ const ministrySchema = z
   })
   .describe('A ministerial appointment, including its ministry term.');
 
+const appointments = {
+  ministries: z.array(ministrySchema).describe('Ministerial appointments.'),
+  shadow_ministries: z.array(ministrySchema).describe('Shadow ministerial appointments.'),
+};
+
 /** Search result with canonical party and service summary. */
 export const memberCardSchema = z
   .object({
@@ -96,7 +101,16 @@ export const memberCardSchema = z
     sitting_now: z.boolean().describe('Current parliamentary membership.'),
   })
   .describe('A parliamentarian matching the search.');
-export type MemberCard = z.infer<typeof memberCardSchema>;
+/** Search cards include appointment records only when filtering by office. */
+export const memberSearchRowSchema = memberCardSchema
+  .extend({
+    ministries: appointments.ministries.optional().describe('Matching ministerial appointments.'),
+    shadow_ministries: appointments.shadow_ministries
+      .optional()
+      .describe('Matching shadow ministerial appointments.'),
+  })
+  .describe('A matching parliamentarian, with appointments when filtering by office.');
+export type MemberSearchRow = z.infer<typeof memberSearchRowSchema>;
 
 /** Member history with explicit Handbook availability. */
 export const memberHistorySchema = memberCardSchema
@@ -112,8 +126,7 @@ export const memberHistorySchema = memberCardSchema
     service: z.array(serviceSchema).describe('Dated seat or state service.'),
     party_service: z.array(partyServiceSchema).describe('Dated party affiliations.'),
     positions: z.array(z.string()).describe('Parliamentary positions as recorded.'),
-    ministries: z.array(ministrySchema).describe('Ministerial appointments.'),
-    shadow_ministries: z.array(ministrySchema).describe('Shadow ministerial appointments.'),
+    ...appointments,
     occupations: z.array(z.string()).describe('Occupations recorded by the Handbook.'),
     qualifications: z.array(z.string()).describe('Qualifications recorded by the Handbook.'),
     seat_terms: z
@@ -124,15 +137,15 @@ export const memberHistorySchema = memberCardSchema
 export type MemberHistory = z.infer<typeof memberHistorySchema>;
 
 /** Handbook party with source spellings mapped to it. */
-export const partyReferenceSchema = z
+const partyReferenceSchema = z
   .object({
     id: z.number().int().describe('Official party identifier.'),
     name: z.string().describe('Party name.'),
     abbreviation: z.string().nullable().describe('Abbreviation used by the Handbook.'),
-    aliases: z.array(z.string()).describe('Alternate party names used by OpenAustralia.'),
+    aliases: z.array(z.string()).describe('Alternate names accepted in party searches.'),
   })
   .describe('A political party recognized by the Handbook.');
-export const electorateReferenceSchema = z
+const electorateReferenceSchema = z
   .object({
     name: z.string().describe('Electorate name.'),
     state: z.string().nullable().describe('State or territory of service.'),
@@ -140,13 +153,13 @@ export const electorateReferenceSchema = z
     ceased: z.string().nullable().describe('Abolition date at published precision.'),
   })
   .describe('A federal electorate and its dates.');
-export const stateReferenceSchema = z
+const stateReferenceSchema = z
   .object({
     name: z.string().describe('State or territory name.'),
     abbreviation: z.string().describe('Common abbreviation.'),
   })
   .describe('An Australian state or territory.');
-export const parliamentReferenceSchema = z
+const parliamentReferenceSchema = z
   .object({
     number: z.number().int().describe('Federal parliament number.'),
     election: z.iso.date().nullable().describe('Election date.'),
@@ -181,6 +194,8 @@ export interface MemberSearch {
   electorate?: string | undefined;
   house?: MemberHouse | undefined;
   name?: string | undefined;
+  office?: string | undefined;
+  office_date?: string | undefined;
   parliament?: number | undefined;
   party?: string | undefined;
   sitting_now?: boolean | undefined;
