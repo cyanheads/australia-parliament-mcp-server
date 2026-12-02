@@ -6,14 +6,14 @@
     "url": "https://github.com/cyanheads/australia-parliament-mcp-server",
     "source": "github"
   },
-  "version": "0.1.1",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/australia-parliament-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "environmentVariables": [
         {
           "name": "AUPARL_MIRROR_ENABLED",
@@ -45,7 +45,7 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/australia-parliament-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "environmentVariables": [
         {
           "name": "AUPARL_MIRROR_ENABLED",
