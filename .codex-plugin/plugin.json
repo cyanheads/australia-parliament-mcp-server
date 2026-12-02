@@ -1,6 +1,6 @@
 {
   "name": "australia-parliament-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Search Australian federal Hansard, read divisions and votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",

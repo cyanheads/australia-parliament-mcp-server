@@ -1,6 +1,6 @@
 # australia-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 05:04:42
+Generated on: 2026-12-02 05:08:57
 
 ```text
 australia-parliament-mcp-server/
@@ -24,6 +24,7 @@ australia-parliament-mcp-server/
 │   ├── extensions.json
 │   └── settings.json
 ├── changelog/
+│   ├── 0.1.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -215,6 +216,7 @@ australia-parliament-mcp-server/
 ├── biome.json
 ├── bun.lock
 ├── bunfig.toml
+├── CHANGELOG.md
 ├── CLAUDE.md
 ├── devcheck.config.json
 ├── Dockerfile
