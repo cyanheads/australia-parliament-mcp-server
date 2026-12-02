@@ -1,0 +1,437 @@
+/** @fileoverview Member and reference tool contracts through the real source and format pipeline. */
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createWorkerHandler } from '@cyanheads/mcp-ts-core/worker';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getMemberTool } from '@/mcp-server/tools/definitions/get-member.tool.js';
+import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
+import { searchMembersTool } from '@/mcp-server/tools/definitions/search-members.tool.js';
+import { getMembersService, initMembersService } from '@/services/members/members-service.js';
+import {
+  createParliamentSources,
+  handbookUrl,
+  parliamentFetch,
+} from '../fixtures/parliament-sources.js';
+
+const archive = 'https://data.openaustralia.org.au/scrapedxml/';
+const house = `${archive}representatives_debates/`;
+const senate = `${archive}senate_debates/`;
+
+function listing(...dates: string[]) {
+  return new Response(
+    dates
+      .map(
+        (date) => `<tr><td><a href="${date}.xml">${date}.xml</a></td><td>${date} 14:00</td></tr>`,
+      )
+      .join('\n'),
+  );
+}
+
+type ToolResult = Awaited<ReturnType<typeof runToolContract>>;
+
+function expectData(result: ToolResult, expected: object) {
+  expect(result.isError).not.toBe(true);
+  expect(result.structuredContent).toMatchObject(expected);
+  const [block] = result.content;
+  expect(block?.type).toBe('text');
+  const json = block?.type === 'text' && /^```json\n([\s\S]+?)\n```/u.exec(block.text)?.[1];
+  if (!json) throw new Error('Expected a lossless JSON block');
+  expect(JSON.parse(json)).toEqual(result.structuredContent);
+}
+
+function expectError(result: ToolResult, code: number, reason?: string, hint?: string) {
+  expect(result.isError).toBe(true);
+  const [block] = result.content;
+  expect(block?.type).toBe('text');
+  if (reason && hint) {
+    expect(result.structuredContent).toMatchObject({
+      error: { code, data: { reason, recovery: { hint } } },
+    });
+    expect(block?.type === 'text' && block.text).toContain(reason);
+    expect(block?.type === 'text' && block.text).toContain(hint);
+  } else {
+    expect(result.structuredContent).toMatchObject({ error: { code } });
+  }
+}
+
+describe('member and reference tool contracts', () => {
+  let directory: string;
+  let routes: ReturnType<typeof createParliamentSources>;
+  const initialRoutes = createParliamentSources();
+
+  beforeAll(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'auparl-member-tools-'));
+    initMembersService(join(directory, 'members.json'));
+    const secondPage = `${handbookUrl}individuals?page=2`;
+    const reply = initialRoutes.get(secondPage);
+    if (!reply) throw new Error('Missing fixture route for individuals page 2');
+    const page: unknown = await reply().json();
+    if (!page || typeof page !== 'object' || !('value' in page) || !Array.isArray(page.value)) {
+      throw new Error('Invalid fixture page for individuals');
+    }
+    const { value } = page;
+    const records = Array.from({ length: 100 }, (_, index) => ({
+      PHID: `X${index + 1}`,
+      GivenName: 'Extra',
+      FamilyName: 'Testcase',
+      DisplayName: `Extra Testcase ${index + 1}`,
+      InCurrentParliament: 'False',
+    }));
+    initialRoutes.set(secondPage, () => Response.json({ value: [...value, ...records] }));
+    vi.stubGlobal('fetch', parliamentFetch(initialRoutes));
+    await getMembersService().snapshot(new AbortController().signal);
+  });
+
+  beforeEach(() => {
+    initMembersService(join(directory, 'members.json'));
+    routes = new Map(initialRoutes);
+    vi.stubGlobal('fetch', parliamentFetch(routes));
+  });
+
+  afterAll(async () => {
+    vi.unstubAllGlobals();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it('returns matching text and structured member data over a registered MCP call', async () => {
+    const { fetch } = createWorkerHandler({
+      name: 'member-contract-test',
+      tools: [searchMembersTool, getMemberTool, listReferenceTool],
+    });
+    const protocol = '2026-07-28';
+    const name = 'auparl_search_members';
+    const request = new Request('https://member-contract.test/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': protocol,
+        'Mcp-Method': 'tools/call',
+        'Mcp-Name': name,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name,
+          arguments: { name: 'mckay', limit: 1 },
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': protocol,
+            'io.modelcontextprotocol/clientCapabilities': {},
+          },
+        },
+      }),
+    });
+    const response = await fetch(
+      request,
+      {},
+      { waitUntil() {}, passThroughOnException() {}, props: {} },
+    );
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    const payload = /^data: (.+)$/m.exec(body)?.[1] ?? body;
+    const envelope = z
+      .object({
+        result: z.object({
+          content: z.array(z.object({ type: z.literal('text'), text: z.string() })),
+          structuredContent: searchMembersTool.output,
+        }),
+      })
+      .parse(JSON.parse(payload));
+    expectData(envelope.result, { rows: [{ phid: 'A1' }], total: 2, next_offset: 1 });
+  });
+
+  it('filters by compatible historical service, party aliases, name tokens and the current role', async () => {
+    expectData(
+      await runToolContract(searchMembersTool, {
+        name: 'mckay adie',
+        house: 'senate',
+        state: 'qld',
+        parliament: 46,
+        party: 'ind',
+      }),
+      {
+        rows: [{ phid: 'A1', name: 'Ada McKay', sitting_now: true }],
+        total: 1,
+        next_offset: null,
+      },
+    );
+    expectData(
+      await runToolContract(searchMembersTool, {
+        party: 'Liberal Party',
+        house: 'senate',
+        sitting_now: true,
+      }),
+      {
+        rows: [{ phid: 'B2', name: 'Ben McKay' }],
+        total: 1,
+      },
+    );
+    for (const filters of [
+      { name: 'Ada', house: 'senate', electorate: 'Bay' },
+      { name: 'Ada', house: 'senate', sitting_now: true },
+      { name: 'Missing Name' },
+    ]) {
+      expectData(await runToolContract(searchMembersTool, filters), {
+        rows: [],
+        total: 0,
+        next_offset: null,
+        notices: [expect.stringContaining('No parliamentarians matched')],
+      });
+    }
+  });
+
+  it('sorts, follows offsets and caps a members page at 100', async () => {
+    expectData(await runToolContract(searchMembersTool, { name: 'McKay', house: '', limit: 1 }), {
+      rows: [{ name: 'Ada McKay' }],
+      total: 2,
+      next_offset: 1,
+    });
+    expectData(await runToolContract(searchMembersTool, { name: 'McKay', limit: 1, offset: 1 }), {
+      rows: [{ name: 'Ben McKay' }],
+      total: 2,
+      next_offset: null,
+    });
+    const capped = await runToolContract(searchMembersTool, { limit: 120 });
+    expectData(capped, {
+      total: 103,
+      next_offset: 100,
+      notices: [expect.stringContaining('limited to 100')],
+    });
+    expect(searchMembersTool.output.parse(capped.structuredContent).rows).toHaveLength(100);
+    const tail = await runToolContract(searchMembersTool, { offset: 100 });
+    expectData(tail, { total: 103, next_offset: null });
+    expect(searchMembersTool.output.parse(tail.structuredContent).rows).toHaveLength(3);
+    expectData(await runToolContract(searchMembersTool, { name: 'McKay', offset: 2 }), {
+      rows: [],
+      total: 2,
+      next_offset: null,
+      notices: [expect.stringContaining('Offset 2')],
+    });
+    expectError(
+      await runToolContract(searchMembersTool, { offset: -1 }),
+      JsonRpcErrorCode.InvalidParams,
+    );
+  });
+
+  it('returns ordered batches with duplicates, misses, nested histories and deferred IDs', async () => {
+    const ids = [
+      'B2',
+      'uk.org.publicwhip/member/20002',
+      'MISSING',
+      'b2',
+      'person/10003',
+      ...Array<string>(20).fill('a1'),
+      'lord/30002',
+      'person/10001',
+    ];
+    const batch = await runToolContract(getMemberTool, { ids });
+    expectData(batch, {
+      deferred_ids: ['lord/30002', 'person/10001'],
+      notices: [
+        expect.stringContaining('not found'),
+        expect.stringContaining('Submit deferred_ids'),
+      ],
+    });
+    const { results } = getMemberTool.output.parse(batch.structuredContent);
+    expect(results).toHaveLength(25);
+    expect(results).toEqual(
+      expect.arrayContaining([
+        { id: 'MISSING', found: false },
+        {
+          id: 'uk.org.publicwhip/member/20002',
+          found: true,
+          activity: null,
+          member: expect.objectContaining({
+            phid: 'A1',
+            positions: ['Speaker'],
+            occupations: ['Teacher'],
+            qualifications: ['BA'],
+            party_service: expect.arrayContaining([
+              expect.objectContaining({ party: 'Independent', from: '2024-01-01' }),
+            ]),
+            ministries: [expect.objectContaining({ portfolio: 'Education' })],
+            shadow_ministries: [expect.objectContaining({ portfolio: 'Health' })],
+            seat_terms: [
+              expect.objectContaining({ id: 'member/20002', office_code: 'SPK' }),
+              expect.objectContaining({ id: 'member/20001' }),
+              expect.objectContaining({ id: 'lord/30002' }),
+            ],
+          }),
+        },
+        {
+          id: 'person/10003',
+          found: true,
+          activity: null,
+          member: expect.objectContaining({ phid: null, handbook_available: false }),
+        },
+      ]),
+    );
+    expect(results.map((row) => row.id)).toEqual(ids.slice(0, 25));
+    expectData(await runToolContract(getMemberTool, { ids: ids.slice(25) }), {
+      results: [
+        expect.objectContaining({ id: 'lord/30002', found: true }),
+        expect.objectContaining({ id: 'person/10001', found: true }),
+      ],
+      deferred_ids: [],
+    });
+    expectError(
+      await runToolContract(getMemberTool, { ids: [...ids, 'member/0'] }),
+      JsonRpcErrorCode.ValidationError,
+      'invalid_id',
+      'Inspect topic id_formats in auparl_list_reference and retry.',
+    );
+  });
+
+  it.each([
+    ['houses', ['representatives', 'senate']],
+    ['talk_types', ['speech', 'continuation', 'interjection']],
+    ['search_syntax', ['climate policy', '"climate change"', 'budget OR treasury', 'parliam*']],
+    [
+      'id_formats',
+      ['00AOU', 'person/10007', 'member/823', 'representatives/2026-11-26.3.3', 'r7554'],
+    ],
+  ] as const)('documents %s in both result surfaces', async (topic, values) => {
+    expectData(await runToolContract(listReferenceTool, { topic }), {
+      topic,
+      data: { entries: values.map((value) => ({ value, meaning: expect.any(String) })) },
+      notices: [],
+    });
+  });
+
+  it.each([
+    [
+      'parliaments',
+      {
+        parliaments: [
+          { number: 46, election: '2019-05-18', opening: null, dissolution: null },
+          { number: 47 },
+        ],
+      },
+    ],
+    [
+      'parties',
+      {
+        parties: [
+          expect.objectContaining({
+            id: 4,
+            abbreviation: 'LIB',
+            aliases: ['Liberal Party', 'Country Liberal Party'],
+          }),
+          expect.objectContaining({ id: 19, name: 'Independent' }),
+        ],
+        presiding_offices: ['SPK', 'PRES', 'DPRES', 'CWM'],
+      },
+    ],
+    [
+      'electorates',
+      {
+        electorates: [{ name: 'Bay', state: 'New South Wales', established: '2019', ceased: null }],
+      },
+    ],
+    [
+      'states',
+      {
+        states: [
+          { name: 'New South Wales', abbreviation: 'NSW' },
+          { name: 'Queensland', abbreviation: 'Qld' },
+        ],
+      },
+    ],
+  ] as const)('returns normalized Handbook %s', async (topic, data) => {
+    expectData(await runToolContract(listReferenceTool, { topic }), { topic, data, notices: [] });
+  });
+
+  it('recovers unavailable and malformed sitting listings, then reports coverage for both houses', async () => {
+    const input = { topic: 'sitting_days', house: 'representatives', year: 2026 } as const;
+    routes.set(house, () => new Response(null, { status: 404 }));
+    expectError(
+      await runToolContract(listReferenceTool, input),
+      JsonRpcErrorCode.ServiceUnavailable,
+      'upstream_unavailable',
+      'Retry the reference lookup when its source is available.',
+    );
+    routes.set(house, () => new Response('<html>Maintenance</html>'));
+    expectError(
+      await runToolContract(listReferenceTool, input),
+      JsonRpcErrorCode.ServiceUnavailable,
+      'upstream_format',
+      'Report the changed source format to the server operator.',
+    );
+    routes.set(house, () => listing('2026-11-26', '2025-12-01', '2026-11-25'));
+    routes.set(senate, () => listing('2026-11-27'));
+    expectData(await runToolContract(listReferenceTool, input), {
+      topic: 'sitting_days',
+      data: { house: 'representatives', year: 2026, dates: ['2026-11-25', '2026-11-26'] },
+    });
+    expectData(await runToolContract(listReferenceTool, { ...input, year: 2000 }), {
+      data: { dates: [] },
+    });
+    expectData(await runToolContract(listReferenceTool, { topic: 'coverage' }), {
+      topic: 'coverage',
+      data: {
+        start: '2006-02-07',
+        latest_source: { representatives: '2026-11-26', senate: '2026-11-27' },
+        latest_loaded: null,
+        mirror_state: 'disabled',
+        mirror_ready: false,
+        failed_days: null,
+        unknown_venue_days: null,
+        last_sync: null,
+        handbook_fetched_at: expect.any(String),
+        handbook_cache_age_seconds: expect.any(Number),
+        handbook_refresh: [{ entity: 'individuals', refreshed_at: '2026-11-26T02:06:00Z' }],
+      },
+    });
+  });
+
+  it.each([
+    { topic: 'sitting_days', year: 2026 },
+    { topic: 'sitting_days', house: 'senate' },
+    { topic: 'parties', house: 'senate' },
+    { topic: 'houses', year: 2026 },
+  ] as const)('rejects incompatible topic and filters %j', async (input) => {
+    expectError(
+      await runToolContract(listReferenceTool, input),
+      JsonRpcErrorCode.ValidationError,
+      'invalid_reference_filter',
+      'Supply house and year only for topic sitting_days.',
+    );
+  });
+
+  it('returns typed upstream failures from cold member search and get', async () => {
+    initMembersService(join(directory, 'unavailable.json'));
+    routes.set(`${handbookUrl}individuals`, () => new Response(null, { status: 404 }));
+    expectError(
+      await runToolContract(searchMembersTool, {}),
+      JsonRpcErrorCode.ServiceUnavailable,
+      'upstream_unavailable',
+      'Retry later or inspect coverage with auparl_list_reference.',
+    );
+    routes.set(`${handbookUrl}individuals`, () => new Response('{broken'));
+    expectError(
+      await runToolContract(searchMembersTool, {}),
+      JsonRpcErrorCode.ServiceUnavailable,
+      'upstream_format',
+      'Report the changed source format to the server operator.',
+    );
+    expectError(
+      await runToolContract(getMemberTool, { ids: ['A1'] }),
+      JsonRpcErrorCode.ServiceUnavailable,
+      'upstream_format',
+      'Report the changed source format to the server operator.',
+    );
+    routes.set(`${handbookUrl}individuals`, () => new Response(null, { status: 404 }));
+    expectError(
+      await runToolContract(getMemberTool, { ids: ['A1'] }),
+      JsonRpcErrorCode.ServiceUnavailable,
+      'upstream_unavailable',
+      'Retry later or inspect coverage with auparl_list_reference.',
+    );
+  });
+});

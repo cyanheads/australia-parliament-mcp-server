@@ -1,0 +1,142 @@
+/** Lifecycle and query entry points for the persistent Hansard mirror. */
+import { statfs } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { configurationError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { defineMirror, type MirrorRunOptions } from '@cyanheads/mcp-ts-core/mirror';
+import { z } from 'zod';
+import { DateSchema, HouseSchema, SittingDaySchema, type SittingKey } from '../hansard/types.js';
+import type { PersonIdentity } from '../members/member-types.js';
+import type { MemberSnapshot } from '../members/members-service.js';
+import {
+  memberStats,
+  type SearchDivisionsInput,
+  type SearchSpeechesInput,
+  searchDivisions,
+  searchSpeeches,
+  unknownVenueDays,
+} from './mirror-reader.js';
+import { createSittingStore } from './sitting-store.js';
+import { syncSittings } from './sync-sittings.js';
+
+const minimumInitialFreeBytes = 5 * 1024 ** 3;
+const syncDeadlineMs = 2 * 60 * 60 * 1000;
+const failureRows = z.array(z.object({ house: HouseSchema, date: DateSchema, reason: z.string() }));
+const latestRows = z.array(
+  z.object({ house: HouseSchema, attempted: DateSchema, loaded: DateSchema.nullable() }),
+);
+
+function createMirrorService(path: string) {
+  const store = createSittingStore(path);
+  const mirror = defineMirror({
+    name: 'hansard',
+    store,
+    sync: (context) => syncSittings(store, context),
+  });
+
+  async function status() {
+    const db = await mirror.raw();
+    const lifecycle = await mirror.status();
+    return db.transaction(() => {
+      const latest_loaded = {
+        representatives: null as string | null,
+        senate: null as string | null,
+      };
+      const latest_attempted = { ...latest_loaded };
+      const dates = latestRows.parse(
+        db
+          .prepare(`
+        SELECT house, max(date) AS attempted, max(CASE WHEN url IS NOT NULL THEN date END) AS loaded
+        FROM sittings GROUP BY house
+      `)
+          .all(),
+      );
+      for (const { house, loaded, attempted } of dates) {
+        latest_loaded[house] = loaded;
+        latest_attempted[house] = attempted;
+      }
+      const failed_days = failureRows.parse(
+        db
+          .prepare(`
+        SELECT house, date, failure AS reason FROM sittings WHERE failure IS NOT NULL ORDER BY house, date
+      `)
+          .all(),
+      );
+      return {
+        ...lifecycle,
+        latest_loaded,
+        latest_attempted,
+        unknown_venue_days: unknownVenueDays(db),
+        failed_days,
+      };
+    });
+  }
+
+  return {
+    status,
+    /** Run a paced harvest under the framework's cross-process lease. */
+    async runSync(options: MirrorRunOptions) {
+      options.signal?.throwIfAborted();
+      const syncState = await store.readState();
+      if (options.mode === 'refresh' && !syncState.completedAt) {
+        throw serviceUnavailable('Complete the first mirror init before running refresh.', {
+          reason: 'mirror_initializing',
+        });
+      }
+      if (options.mode === 'init' && syncState.status === 'pending') {
+        const disk = await statfs(dirname(resolve(path)));
+        if (disk.bavail * disk.bsize < minimumInitialFreeBytes) {
+          throw configurationError(
+            'The initial Hansard import requires 5 GiB of free disk space for the corpus, search index and WAL.',
+            {
+              reason: 'mirror_insufficient_disk',
+            },
+          );
+        }
+      }
+      const deadline = AbortSignal.timeout(syncDeadlineMs);
+      const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+      return mirror.runSync({ ...options, signal });
+    },
+    /** Report corpus coverage and verify SQLite and its external-content FTS index. */
+    async verify() {
+      const integrity = await store.integrityCheck();
+      const db = await mirror.raw();
+      const lifecycle = await status();
+      // FTS5 checks both its own structure and its agreement with the speeches table.
+      db.exec("INSERT INTO speeches_fts(speeches_fts, rank) VALUES ('integrity-check', 1);");
+      return { ...lifecycle, integrity, fts: true };
+    },
+    /** Read any committed day, including days already imported during init. */
+    async lookup({ house, date }: SittingKey) {
+      const db = await mirror.raw();
+      const row = z
+        .object({ document: z.string().nullable() })
+        .optional()
+        .parse(db.prepare('SELECT document FROM sittings WHERE id = ?').get(`${house}/${date}`));
+      return row?.document ? SittingDaySchema.parse(JSON.parse(row.document)) : undefined;
+    },
+    searchSpeeches: (input: SearchSpeechesInput, members: MemberSnapshot) =>
+      searchSpeeches(mirror, input, members),
+    searchDivisions: (input: SearchDivisionsInput, members: MemberSnapshot) =>
+      searchDivisions(mirror, input, members),
+    memberStats: (identity: PersonIdentity, members: MemberSnapshot) =>
+      memberStats(mirror, identity, members),
+    ready: () => mirror.ready(),
+    close: () => mirror.close(),
+  };
+}
+
+/** Local Hansard corpus access for server requests and lifecycle commands. */
+export type MirrorService = ReturnType<typeof createMirrorService>;
+let service: MirrorService | undefined;
+
+/** Configure the lazy SQLite mirror in this process. */
+export function initMirrorService(path: string): MirrorService {
+  service = createMirrorService(path);
+  return service;
+}
+
+/** The mirror is absent when disabled for the current installation. */
+export function getMirrorService(): MirrorService | undefined {
+  return service;
+}

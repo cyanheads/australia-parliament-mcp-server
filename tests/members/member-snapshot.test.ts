@@ -1,0 +1,210 @@
+/** @fileoverview Integration coverage for the daily member snapshot and its persistent cache. */
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { memberDataSchema } from '@/services/members/member-types.js';
+import { MembersService } from '@/services/members/members-service.js';
+import {
+  createParliamentSources,
+  handbookUrl,
+  parliamentFetch,
+} from '../fixtures/parliament-sources.js';
+
+let networkNow = Date.now();
+
+describe('member snapshot', () => {
+  let directory: string;
+  let cache: string;
+  let routes: ReturnType<typeof createParliamentSources>;
+  const request = () => new AbortController().signal;
+
+  function stubFetch() {
+    const dispatch = parliamentFetch(routes);
+    // Let the real pacer progress independently of the cache's fixed wall clock.
+    const fetch = vi.fn(async (...args: Parameters<typeof dispatch>) => {
+      try {
+        return await dispatch(...args);
+      } finally {
+        networkNow += 1000;
+      }
+    });
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  }
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'auparl-member-snapshot-'));
+    cache = join(directory, 'members.json');
+    routes = createParliamentSources();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.spyOn(Date, 'now').mockImplementation(() => networkNow);
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  it.each(['2026-07-02', '2026-12-02'])(
+    'refreshes the persisted member snapshot at 03:00 UTC on %s',
+    async (date) => {
+      const fetch = stubFetch();
+      vi.setSystemTime(new Date(`${date}T02:07:00Z`));
+      routes.set(`${handbookUrl}endpointservice`, () =>
+        Response.json([{ Name: 'individuals', DateEnd: `${date}T02:06:00Z` }]),
+      );
+      await new MembersService(cache).snapshot(request());
+      fetch.mockClear();
+      const service = new MembersService(cache);
+
+      vi.setSystemTime(new Date(`${date}T02:59:59.999Z`));
+      const early = await service.snapshot(request());
+      expect(early.upstream_refresh).toEqual([
+        { entity: 'individuals', refreshed_at: `${date}T02:06:00Z` },
+      ]);
+      expect(fetch).not.toHaveBeenCalled();
+
+      vi.setSystemTime(new Date(`${date}T03:00:00Z`));
+      const refreshed = await service.snapshot(request());
+      expect(refreshed.fetched_at).toBe(`${date}T03:00:00.000Z`);
+      expect(fetch).toHaveBeenCalledTimes(routes.size);
+      await expect(service.snapshot(request())).resolves.toBe(refreshed);
+      await expect(new MembersService(cache).snapshot(request())).resolves.toMatchObject({
+        fetched_at: `${date}T03:00:00.000Z`,
+      });
+      expect(fetch).toHaveBeenCalledTimes(routes.size);
+    },
+  );
+
+  it('joins both OData pages and seat histories once for simultaneous callers, then reuses the disk cache', async () => {
+    const fetch = stubFetch();
+    const service = new MembersService(cache);
+    const cancelled = new AbortController();
+    const first = service.snapshot(cancelled.signal);
+    const second = service.snapshot(request());
+    cancelled.abort();
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+    const snapshot = await second;
+    expect(fetch).toHaveBeenCalledTimes(routes.size);
+    expect(fetch.mock.calls.map(([url]) => String(url))).toContain(
+      `${handbookUrl}individuals?page=2`,
+    );
+    expect(snapshot.upstream_refresh).toEqual([
+      { entity: 'individuals', refreshed_at: '2026-11-26T02:06:00Z' },
+    ]);
+    expect(snapshot.history('a1')).toMatchObject({
+      name: 'Ada McKay',
+      houses: ['representatives', 'senate'],
+      middle_names: null,
+      service: [
+        {
+          house: 'representatives',
+          electorate: 'Bay',
+          state: 'New South Wales',
+          parliaments: [47],
+        },
+        { house: 'senate', electorate: null, state: 'Queensland', parliaments: [46] },
+      ],
+      ministries: [{ role: 'Minister', ministry_id: 3, portfolio: 'Education' }],
+      shadow_ministries: [{ role: 'Shadow Minister', ministry_id: 5, portfolio: 'Health' }],
+    });
+    expect(snapshot.history('uk.org.publicwhip/lord/30002')?.phid).toBe('A1');
+    expect(snapshot.history('person/10003')).toMatchObject({
+      phid: null,
+      handbook_available: false,
+      state: 'New South Wales',
+    });
+    expect(snapshot.resolveMember('mckay adie')).toEqual({
+      phid: 'A1',
+      person_id: 'person/10001',
+      term_id: null,
+      name: 'Ada McKay',
+    });
+    expect(() => snapshot.resolveMember('mckay')).toThrow(
+      expect.objectContaining({
+        data: {
+          reason: 'ambiguous_member',
+          candidates: [
+            { phid: 'A1', person_id: 'person/10001', term_id: null, name: 'Ada McKay' },
+            { phid: 'B2', person_id: 'person/10002', term_id: null, name: 'Ben McKay' },
+          ],
+        },
+      }),
+    );
+    const ada = snapshot.identityForTerm('uk.org.publicwhip/member/20002', 'The Speaker');
+    expect(ada).toEqual({
+      phid: 'A1',
+      person_id: 'person/10001',
+      term_id: 'member/20002',
+      name: 'The Speaker',
+    });
+    expect(snapshot.partyAtDate(ada, '2024-01-01')).toEqual({
+      party: 'Independent',
+      abbreviation: 'IND',
+      office_code: 'SPK',
+    });
+    expect(snapshot.partyAtDate(snapshot.identityForTerm('member/20001'), '2023-12-31')).toEqual({
+      party: 'Liberal Party of Australia',
+      abbreviation: 'LIB',
+      office_code: null,
+    });
+    expect(snapshot.partyAtDate(snapshot.identityForTerm('member/20003'), '2020-01-01')).toEqual({
+      party: 'Liberal Party of Australia',
+      abbreviation: 'LIB',
+      office_code: null,
+    });
+    expect(snapshot.serviceAtDate(ada, 'representatives', '2023-12-31')).toBe(false);
+    expect(snapshot.serviceAtDate(ada, 'representatives', '2024-01-01')).toBe(true);
+    expect(snapshot.serviceAtDate(ada, 'senate', '2024-01-01')).toBe(false);
+    const unknown = snapshot.identityForTerm('member/29999', 'Unknown Member');
+    expect(unknown).toEqual({
+      phid: null,
+      person_id: null,
+      term_id: 'member/29999',
+      name: 'Unknown Member',
+    });
+    expect(snapshot.serviceAtDate(unknown, 'representatives', '2024-01-01')).toBeNull();
+    expect(Object.isFrozen(snapshot.history('A1')?.party_service)).toBe(true);
+    await expect(service.snapshot(request())).resolves.toBe(snapshot);
+    const restarted = await new MembersService(cache).snapshot(request());
+    expect(restarted.history('A1')).toEqual(snapshot.history('A1'));
+    expect(fetch).toHaveBeenCalledTimes(routes.size);
+
+    const disk = memberDataSchema.parse(JSON.parse(await readFile(cache, 'utf8')));
+    await writeFile(cache, JSON.stringify({ ...disk, refresh_day: '2000-01-01' }));
+    routes.set(`${handbookUrl}individuals`, () => new Response(null, { status: 404 }));
+    const fallback = await new MembersService(cache).snapshot(request());
+    expect(fallback.history('B2')).toMatchObject({ name: 'Ben McKay', handbook_available: true });
+    expect(fallback.notices).toEqual([expect.stringContaining('last verified snapshot')]);
+    expect(JSON.parse(await readFile(cache, 'utf8'))).toMatchObject({
+      refresh_day: '2000-01-01',
+      fetched_at: disk.fetched_at,
+    });
+  }, 10_000);
+
+  it('rejects an off-origin OData continuation and recovers a corrupt cache on successful retry', async () => {
+    await writeFile(cache, '{');
+    const individuals = routes.get(`${handbookUrl}individuals`);
+    if (!individuals) throw new Error('Missing fixture route for individuals');
+    routes.set(`${handbookUrl}individuals`, () =>
+      Response.json({ value: [], '@odata.nextLink': 'https://example.invalid/api/individuals' }),
+    );
+    const fetch = stubFetch();
+    const service = new MembersService(cache);
+    await expect(service.snapshot(request())).rejects.toMatchObject({
+      data: { reason: 'upstream_format', retryable: false },
+    });
+    expect(fetch.mock.calls.map(([url]) => String(url))).not.toContain(
+      'https://example.invalid/api/individuals',
+    );
+    expect(await readFile(cache, 'utf8')).toBe('{');
+    routes.set(`${handbookUrl}individuals`, individuals);
+    const recovered = await service.snapshot(request());
+    expect(recovered.history('B2')?.name).toBe('Ben McKay');
+    expect(recovered.notices).toEqual([]);
+    expect(JSON.parse(await readFile(cache, 'utf8'))).toMatchObject({ version: 1 });
+  }, 10_000);
+});

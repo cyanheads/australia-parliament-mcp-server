@@ -1,0 +1,554 @@
+/** Tool contracts against real archive parsing, selectors and member resolution. */
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getDivisionTool } from '@/mcp-server/tools/definitions/get-division.tool.js';
+import { getSittingTool } from '@/mcp-server/tools/definitions/get-sitting.tool.js';
+import { lookupSitting } from '@/services/hansard/hansard-service.js';
+import { initMembersService } from '@/services/members/members-service.js';
+import { createParliamentSources, parliamentFetch } from '../fixtures/parliament-sources.js';
+import { billUrl, dayUrl, originalXml, sittingXml } from './fixtures.js';
+
+vi.mock('node:fs/promises', { spy: true });
+
+const archive = 'https://data.openaustralia.org.au';
+const date = '2023-09-04';
+const house = 'representatives';
+const houseFile = `${archive}/scrapedxml/representatives_debates/${date}.xml`;
+const originalFile = `${archive}/origxml/representatives_debates/${date}.xml`;
+const senateFile = `${archive}/scrapedxml/senate_debates/${date}.xml`;
+const liberal = 'Liberal Party of Australia';
+type ToolResult = Awaited<ReturnType<typeof runToolContract>>;
+let routes: ReturnType<typeof createParliamentSources>;
+let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+let now = Date.parse('2026-12-02T08:00:00Z');
+
+beforeEach(() => {
+  // Move past the longest live archive TTL between tests with shared module state.
+  now += 2 * 24 * 60 * 60 * 1000;
+  vi.useFakeTimers({ now });
+  vi.mocked(readFile).mockRejectedValue(Object.assign(new Error('No cache'), { code: 'ENOENT' }));
+  vi.mocked(mkdir).mockResolvedValue(undefined);
+  vi.mocked(writeFile).mockResolvedValue(undefined);
+  vi.mocked(rename).mockResolvedValue(undefined);
+  initMembersService('/fixture/members.json');
+  routes = createParliamentSources();
+  fetchMock = vi.fn(parliamentFetch(routes));
+  vi.stubGlobal('fetch', fetchMock);
+});
+
+afterEach(() => {
+  now = Math.max(now, Date.now());
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+async function finish(pending: Promise<ToolResult>) {
+  // Let the real source pacer dispatch all fixture reads without a wall-clock wait.
+  await vi.advanceTimersByTimeAsync(20_000);
+  return await pending;
+}
+
+function contents(result: ToolResult) {
+  return result.content.map((block) => (block.type === 'text' ? block.text : '')).join('\n');
+}
+
+function success(result: ToolResult) {
+  expect(result.isError).not.toBe(true);
+  const content = contents(result);
+  const json = /^(`{3,})json\r?\n([\s\S]*?)\r?\n\1(?:\r?\n|$)/u.exec(content)?.[2];
+  expect(json).toBeDefined();
+  expect(JSON.parse(json ?? '')).toEqual(result.structuredContent);
+  return result.structuredContent;
+}
+
+function failure(result: ToolResult, code: number, reason: string, hint: string) {
+  expect(result.isError).toBe(true);
+  expect(result.structuredContent).toMatchObject({
+    error: { code, data: { reason, recovery: { hint } } },
+  });
+  expect(contents(result)).toContain(hint);
+  expect(contents(result)).toContain(reason);
+}
+
+describe('auparl_get_sitting', () => {
+  it('keeps removal notices in source order among nested list items', async () => {
+    const xml = sittingXml(date).replace(
+      '<ul><li>First<ol><li>Nested</li></ol></li><li>Last</li></ul>',
+      '<ol><li>First<ul><li>Before</li><i>removal notice</i><li>After</li></ul></li><li>Last</li></ol><ul/>',
+    );
+    routes.set(houseFile, () => new Response(xml));
+    routes.set(originalFile, () => new Response(null, { status: 404 }));
+    const result = success(
+      await finish(runToolContract(getSittingTool, { house, date, include_text: true, limit: 1 })),
+    );
+    expect(result).toMatchObject({
+      texts: [
+        {
+          id: `representatives/${date}.1.1`,
+          markdown: expect.stringContaining(
+            '1. First\n   \n   - Before\n   \n   *removal notice*\n   \n   - After\n2. Last',
+          ),
+        },
+      ],
+    });
+  });
+
+  it('returns a venue-grouped outline and a capped, independently paginated text page', async () => {
+    routes.set(houseFile, () => new Response(sittingXml(date, house, 100)));
+    routes.set(originalFile, () => new Response(originalXml(date, 'fedchamb.xscript')));
+    const started = await finish(
+      runToolContract(getSittingTool, {
+        speech_id: `uk.org.publicwhip/debate/${date}.1.3`,
+        house: '',
+        date: '',
+        include_text: true,
+        limit: 200,
+      }),
+    );
+    const data = getSittingTool.output.parse(success(started));
+    expect(data).toMatchObject({
+      found: true,
+      house,
+      date,
+      next_start: 101,
+      before: null,
+      after: null,
+      outline: {
+        url: dayUrl,
+        proof: false,
+        bills: [{ id: 'r1234', title: 'First Bill', url: billUrl }],
+        headings: [{ venue: 'chamber' }, { venue: 'federation_chamber' }],
+        divisions: [{ number: 9, venue: 'chamber' }],
+      },
+    });
+    expect(data.outline?.speeches).toHaveLength(103);
+    expect(data.outline?.speeches.slice(0, 4)).toMatchObject([
+      {
+        speaker_name: 'Ms McKay',
+        speaker_kind: 'member',
+        phid: 'A1',
+        person_id: 'person/10001',
+        term_id: 'member/20001',
+        party: liberal,
+        time: '13:05',
+        talk_type: 'speech',
+        word_count: 12,
+      },
+      { speaker_kind: 'collective', phid: null, party: null, time: null },
+      { speaker_kind: 'none', phid: null, party: null },
+      {
+        speaker_name: 'Unlisted Speaker',
+        speaker_kind: 'member',
+        term_id: 'member/99999',
+        phid: null,
+        person_id: null,
+        party: null,
+      },
+    ]);
+    expect(data.texts).toHaveLength(100);
+    expect(data.texts[0]).toEqual({
+      id: `representatives/${date}.1.3`,
+      markdown: 'Opening paragraph.\n\nThat the bill be now read.',
+    });
+    expect(data.notices).toContain(
+      'Text pages are limited to 100 complete speeches. Continue at next_start.',
+    );
+    expect(data.attribution).toContain('OpenAustralia Foundation');
+    expect(contents(started)).toContain(`[${dayUrl}](<${dayUrl}>)`);
+    expect(contents(started)).toContain(`[${billUrl}](<${billUrl}>)`);
+
+    const lastPage = getSittingTool.output.parse(
+      success(
+        await finish(
+          runToolContract(getSittingTool, {
+            house,
+            date,
+            include_text: true,
+            start: 101,
+          }),
+        ),
+      ),
+    );
+    expect(lastPage.outline).toEqual(data.outline);
+    expect(lastPage.texts).toEqual([
+      { id: `representatives/${date}.3.98`, markdown: 'Additional speech 98.' },
+      { id: `representatives/${date}.3.99`, markdown: 'Additional speech 99.' },
+    ]);
+    expect(lastPage.next_start).toBeNull();
+    expect(lastPage.totalCount).toBe(103);
+
+    for (const start of [103, 104]) {
+      const exhausted = success(
+        await finish(
+          runToolContract(getSittingTool, {
+            house,
+            date,
+            include_text: true,
+            start,
+          }),
+        ),
+      );
+      expect(exhausted).toMatchObject({
+        found: true,
+        outline: data.outline,
+        texts: [],
+        next_start: null,
+      });
+    }
+  });
+
+  it('returns the current outline for a stale primary speech ID and a stale text cursor', async () => {
+    routes.set(houseFile, () => new Response(sittingXml(date)));
+    routes.set(originalFile, () => new Response(null, { status: 404 }));
+    const stale = `representatives/${date}.9.99`;
+    for (const selector of [{ speech_id: stale }, { house, date, start: stale }]) {
+      const result = success(
+        await finish(runToolContract(getSittingTool, { ...selector, include_text: true })),
+      );
+      expect(result).toMatchObject({
+        found: false,
+        texts: [],
+        next_start: null,
+        totalCount: 3,
+        outline: {
+          headings: [{ venue: null }],
+          speeches: ['1.1', '1.3', '2.1'].map((position) => ({
+            id: `representatives/${date}.${position}`,
+          })),
+        },
+        notices: [
+          'The speech ID is absent from the current file. Select a speech from the returned outline.',
+        ],
+      });
+    }
+  });
+
+  it.each([
+    [
+      { speech_id: '2023-09-04.1.1' },
+      'invalid_id',
+      'See auparl_list_reference topic id_formats and provide one selector.',
+    ],
+    [{ house, date: '2023-02-29' }, 'invalid_date', 'Use a real date in YYYY-MM-DD form.'],
+    [
+      { house, date, start: 'senate/2023-09-04.1.1', include_text: true },
+      'invalid_start',
+      'Enable include_text to use start or limit, and use a speech ID from this sitting or a zero-based position.',
+    ],
+    [
+      { house, date, limit: 10 },
+      'invalid_start',
+      'Enable include_text to use start or limit, and use a speech ID from this sitting or a zero-based position.',
+    ],
+  ])('rejects the invalid selector %j', async (input, reason, hint) => {
+    failure(
+      await runToolContract(getSittingTool, input),
+      JsonRpcErrorCode.ValidationError,
+      reason,
+      hint,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('returns a schema error for a negative text position', async () => {
+    const result = await runToolContract(getSittingTool, {
+      house,
+      date,
+      include_text: true,
+      start: -1,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.InvalidParams, data: { issues: [{ path: ['start'] }] } },
+    });
+    expect(contents(result)).toContain('start');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('auparl_get_division', () => {
+  it('resolves Senate pairs in source order and excludes them from dated party tallies', async () => {
+    routes.set(
+      senateFile,
+      () => new Response(sittingXml(date, 'senate').replaceAll('member/20001', 'lord/99888')),
+    );
+    const result = getDivisionTool.output.parse(
+      success(
+        await finish(
+          runToolContract(getDivisionTool, {
+            division_id: `uk.org.publicwhip/lords/${date}.1.4`,
+          }),
+        ),
+      ),
+    );
+    const senator = {
+      name: 'Senator McKay',
+      phid: 'B2',
+      person_id: 'person/10002',
+      term_id: 'lord/30001',
+      party: liberal,
+      office_code: null,
+    };
+    expect(result).toMatchObject({
+      found: true,
+      house: 'senate',
+      date,
+      division_numbers: [],
+      division: {
+        id: `senate/${date}.1.4`,
+        number: 9,
+        venue: null,
+        proof: false,
+        url: dayUrl,
+        aye_count: 1,
+        no_count: 1,
+        teller_aye_count: 0,
+        teller_no_count: 0,
+        pair_count: 2,
+        ayes: [{ term_id: 'lord/99888', phid: null, party: null }],
+        noes: [senator],
+        pairs: [
+          [senator, { name: 'Absent One', phid: null, term_id: null, party: null }],
+          [{ name: 'Unknown Senator', phid: null, term_id: 'lord/98765' }, { name: 'Absent Two' }],
+        ],
+        party_tallies: [
+          { party: null, ayes: 1, noes: 0 },
+          { party: liberal, ayes: 0, noes: 1 },
+        ],
+        preceding_speech_id: `senate/${date}.1.3`,
+        preceding_question: 'That the bill be now read.',
+        preceding_question_is_excerpt: true,
+        bills: [{ id: 'R1234', title: 'Division Bill', url: billUrl }],
+      },
+    });
+    expect(
+      fetchMock.mock.calls.map(([input]) => String(input)).some((url) => url.includes('/origxml/')),
+    ).toBe(false);
+
+    const byNumber = success(
+      await finish(runToolContract(getDivisionTool, { house: 'senate', date, number: 9 })),
+    );
+    expect(byNumber).toEqual(result);
+    const missing = success(
+      await finish(
+        runToolContract(getDivisionTool, {
+          division_id: `senate/${date}.1.99`,
+        }),
+      ),
+    );
+    expect(missing).toMatchObject({
+      found: false,
+      division: null,
+      division_numbers: [9],
+      notices: ['No division matched. Select one of the available division numbers for this day.'],
+    });
+  });
+
+  it('preserves an absent preceding excerpt when the vote comes first', async () => {
+    const date = '2023-09-08';
+    const url = `${archive}/scrapedxml/senate_debates/${date}.xml`;
+    routes.set(
+      url,
+      () =>
+        new Response(`<debates date="${date}" url="${dayUrl}">
+          <division id="uk.org.publicwhip/lords/${date}.1.1" divdate="${date}" divnumber="1">
+            <divisioncount ayes="0" noes="0"/>
+          </division>
+        </debates>`),
+    );
+    const result = success(
+      await finish(runToolContract(getDivisionTool, { house: 'senate', date, number: 1 })),
+    );
+    expect(result).toMatchObject({
+      found: true,
+      division: {
+        preceding_question: null,
+        preceding_speech_id: null,
+        preceding_question_is_excerpt: false,
+        ayes: [],
+        noes: [],
+        pairs: [],
+        pair_count: null,
+      },
+    });
+  });
+
+  it.each([
+    [
+      { house, date },
+      'invalid_id',
+      'Use house, date and number together, or send only a division_id from the auparl_get_sitting outline.',
+    ],
+    [
+      { house, date: '2023-02-29', number: 9 },
+      'invalid_date',
+      'Use a real date in YYYY-MM-DD form.',
+    ],
+  ])('rejects the invalid division selector %j', async (input, reason, hint) => {
+    failure(
+      await runToolContract(getDivisionTool, input),
+      JsonRpcErrorCode.ValidationError,
+      reason,
+      hint,
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('shared live sitting lookup', () => {
+  const listingUrl = `${archive}/scrapedxml/representatives_debates/`;
+  const missingDate = '2023-09-05';
+  const listedDate = '2023-09-06';
+  const listing = `
+    <tr><td><a href="${listedDate}.xml">${listedDate}.xml</a></td><td>2023-09-07 09:05</td></tr>
+    <tr><td><a href="${date}.xml">${date}.xml</a></td><td>05-Sep-2023 09:06</td></tr>
+  `;
+
+  it('distinguishes coverage misses from confirmed non-sitting days', async () => {
+    const early = success(await runToolContract(getSittingTool, { house, date: '2006-02-06' }));
+    expect(early).toMatchObject({
+      found: false,
+      outline: null,
+      texts: [],
+      next_start: null,
+      before: null,
+      after: null,
+      notices: ['Hansard coverage begins on 2006-02-07.'],
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    routes.set(listingUrl, () => new Response(listing));
+    routes.set(`${listingUrl}${missingDate}.xml`, () => new Response(null, { status: 404 }));
+    routes.set(`${listingUrl}2023-09-07.xml`, () => new Response(null, { status: 404 }));
+    const missingSitting = success(
+      await finish(runToolContract(getSittingTool, { house, date: missingDate })),
+    );
+    expect(missingSitting).toMatchObject({
+      found: false,
+      totalCount: null,
+      outline: null,
+      before: date,
+      after: listedDate,
+      notices: [
+        'The archive has no sitting in this house on that date. Use the adjacent sitting dates or auparl_list_reference.',
+      ],
+    });
+    const missingDivision = success(
+      await finish(runToolContract(getDivisionTool, { house, date: missingDate, number: 9 })),
+    );
+    expect(missingDivision).toMatchObject({
+      found: false,
+      division: null,
+      division_numbers: [],
+      before: date,
+      after: listedDate,
+    });
+    const afterLast = success(
+      await finish(runToolContract(getSittingTool, { house, date: '2023-09-07' })),
+    );
+    expect(afterLast).toMatchObject({ found: false, before: listedDate, after: null });
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === listingUrl)).toHaveLength(1);
+  });
+
+  it('preserves both tools’ recovery hints for listed missing files and malformed transcripts', async () => {
+    routes.set(listingUrl, () => new Response(listing));
+    routes.set(`${listingUrl}${listedDate}.xml`, () => new Response(null, { status: 404 }));
+    routes.set(`${listingUrl}${missingDate}.xml`, () => new Response('<other/>'));
+    for (const [date, reason, hint] of [
+      [
+        listedDate,
+        'upstream_unavailable',
+        'Retry later or inspect coverage with auparl_list_reference.',
+      ],
+      [missingDate, 'upstream_format', 'Report the changed source format to the server operator.'],
+    ] as const) {
+      const sitting = await finish(runToolContract(getSittingTool, { house, date }));
+      failure(sitting, JsonRpcErrorCode.ServiceUnavailable, reason, hint);
+      const division = await finish(runToolContract(getDivisionTool, { house, date, number: 9 }));
+      failure(division, JsonRpcErrorCode.ServiceUnavailable, reason, hint);
+    }
+  });
+
+  it('reuses a cached day within its lifetime and reports a stale snapshot after a failed refresh', async () => {
+    routes.set(houseFile, () => new Response(sittingXml(date)));
+    routes.set(originalFile, () => new Response(originalXml(date)));
+    const request = () => finish(runToolContract(getSittingTool, { house, date }));
+    const initial = getSittingTool.output.parse(success(await request()));
+    expect(initial).toMatchObject({ found: true, texts: [], next_start: null, notices: [] });
+    routes.set(houseFile, () => new Response(null, { status: 403 }));
+    expect(success(await request())).toEqual(initial);
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === houseFile)).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(25 * 60 * 60 * 1000);
+    const stale = success(await request());
+    expect(stale).toMatchObject({
+      found: true,
+      outline: initial.outline,
+      notices: ['The source could not refresh this sitting. The result uses the last cached copy.'],
+    });
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === houseFile)).toHaveLength(2);
+  });
+
+  it.each([404, 403, 200])(
+    'keeps verified venues for unchanged parsed text when the original returns %s',
+    async (status) => {
+      routes.set(houseFile, () => new Response(sittingXml(date)));
+      routes.set(originalFile, () => new Response(originalXml(date)));
+      const request = () =>
+        finish(runToolContract(getSittingTool, { house, date, include_text: true }));
+      const initial = getSittingTool.output.parse(success(await request()));
+      expect(initial.outline?.headings.map(({ venue }) => venue)).toEqual([
+        'chamber',
+        'federation_chamber',
+      ]);
+
+      routes.set(
+        originalFile,
+        () =>
+          new Response(
+            status === 200 ? originalXml(date).replace('statements', 'Unrelated business') : null,
+            { status },
+          ),
+      );
+      await vi.advanceTimersByTimeAsync(25 * 60 * 60 * 1000);
+      expect(success(await request())).toMatchObject({
+        outline: initial.outline,
+        texts: initial.texts,
+        notices: [
+          'The source could not refresh this sitting. The result uses the last cached copy.',
+        ],
+      });
+
+      routes.set(
+        houseFile,
+        () => new Response(sittingXml(date).replace('Opening paragraph.', 'Current parsed text.')),
+      );
+      await vi.advanceTimersByTimeAsync(25 * 60 * 60 * 1000);
+      const current = getSittingTool.output.parse(success(await request()));
+      expect(current.outline?.headings.map(({ venue }) => venue)).toEqual([null]);
+      expect(current.texts.map(({ markdown }) => markdown).join(' ')).toContain(
+        'Current parsed text.',
+      );
+      expect(current.notices).toEqual([]);
+    },
+  );
+
+  it('coalesces two day readers without cancelling the surviving caller', async () => {
+    routes.set(houseFile, () => new Response(sittingXml(date)));
+    routes.set(originalFile, () => new Response(originalXml(date)));
+    const first = new AbortController();
+    const second = new AbortController();
+    const cancelled = lookupSitting({ house, date }, first.signal);
+    const completed = lookupSitting({ house, date }, second.signal);
+    const reason = new Error('First client cancelled');
+    first.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(completed).resolves.toMatchObject({
+      day: { house, date, venue_known: true },
+      stale: false,
+    });
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([houseFile, originalFile]);
+  });
+});

@@ -1,0 +1,166 @@
+/** Join an as-published speech or vote with the official member record on its sitting date. */
+import { z } from 'zod';
+import {
+  type Division,
+  DivisionSchema,
+  type SittingDay,
+  SittingDaySchema,
+  type Speech,
+  SpeechSchema,
+  type Voter,
+} from './hansard/types.js';
+import { personIdentitySchema } from './members/member-types.js';
+import type { getMembersService } from './members/members-service.js';
+
+type Snapshot = Awaited<ReturnType<ReturnType<typeof getMembersService>['snapshot']>>;
+type Day = Pick<SittingDay, 'house' | 'date' | 'url' | 'proof'>;
+const dayFields = SittingDaySchema.pick({ house: true, date: true, url: true, proof: true }).shape;
+const personFields = personIdentitySchema.pick({
+  phid: true,
+  person_id: true,
+  term_id: true,
+}).shape;
+const affiliation = {
+  party: z.string().nullable().describe('Party on the sitting date, if known.'),
+  office_code: z
+    .string()
+    .nullable()
+    .describe('Presiding office code on the sitting date, if known.'),
+};
+
+/** Public fields of a Hansard search hit or sitting outline entry. */
+export const speechSummarySchema = SpeechSchema.omit({
+  markdown: true,
+  text: true,
+  spans: true,
+  final_paragraph: true,
+})
+  .extend({ ...dayFields, ...personFields, ...affiliation })
+  .describe('One Hansard speech.');
+
+function participant(term: string | null, name: string | null, date: string, members: Snapshot) {
+  const identity = term ? members.identityForTerm(term, name ?? undefined) : undefined;
+  const party = identity ? members.partyAtDate(identity, date) : undefined;
+  return {
+    phid: identity?.phid ?? null,
+    person_id: identity?.person_id ?? null,
+    term_id: identity?.term_id ?? null,
+    party: party?.party ?? null,
+    office_code: party?.office_code ?? null,
+  };
+}
+
+export function speechSummary(day: Day, speech: Speech, members: Snapshot) {
+  return {
+    house: day.house,
+    date: day.date,
+    url: day.url,
+    proof: day.proof,
+    id: speech.id,
+    ordinal: speech.ordinal,
+    venue: speech.venue,
+    major_heading: speech.major_heading,
+    minor_heading: speech.minor_heading,
+    time: speech.time,
+    bills: speech.bills,
+    speaker_name: speech.speaker_name,
+    speaker_kind: speech.speaker_kind,
+    talk_type: speech.talk_type,
+    word_count: speech.word_count,
+    ...participant(speech.term_id, speech.speaker_name, day.date, members),
+  };
+}
+
+const tallySchema = z
+  .object({
+    party: z
+      .string()
+      .nullable()
+      .describe('Party on the division date, or null for unresolved affiliations.'),
+    ayes: z.number().int().describe('Named aye voters in this group.'),
+    noes: z.number().int().describe('Named no voters in this group.'),
+  })
+  .describe('Named votes attributed to one party or to unknown parties.');
+export const divisionSummarySchema = DivisionSchema.omit({
+  ayes: true,
+  noes: true,
+  pairs: true,
+  preceding_question: true,
+  preceding_speech_id: true,
+})
+  .extend({
+    ...dayFields,
+    party_tallies: z
+      .array(tallySchema)
+      .describe('Votes by historical party affiliation. Pairs are excluded.'),
+  })
+  .describe('One recorded division and its vote counts.');
+const namedVoter = z
+  .object({
+    name: z.string().describe('Voter name as published.'),
+    ...personFields,
+    ...affiliation,
+  })
+  .describe('Named voter with identity and historical affiliation where available.');
+export const divisionDetailsSchema = divisionSummarySchema.extend({
+  ayes: z.array(namedVoter).describe('All named aye voters.'),
+  noes: z.array(namedVoter).describe('All named no voters.'),
+  pairs: z.array(z.tuple([namedVoter, namedVoter])).describe('All recorded pairs of members.'),
+  preceding_speech_id: DivisionSchema.shape.preceding_speech_id,
+  preceding_question: DivisionSchema.shape.preceding_question.describe(
+    'Verbatim excerpt of the preceding speech, cut to its closing paragraph.',
+  ),
+  preceding_question_is_excerpt: z
+    .boolean()
+    .describe('True when the preceding question is reproduced as an excerpt.'),
+});
+
+export function divisionDetails(day: Day, division: Division, members: Snapshot) {
+  const enrich = (voter: Voter) => ({
+    name: voter.name,
+    ...participant(voter.term_id, voter.name, day.date, members),
+  });
+  const ayes = division.ayes.map(enrich);
+  const noes = division.noes.map(enrich);
+  const tallies = new Map<string | null, z.infer<typeof tallySchema>>();
+  for (const [side, votes] of [
+    ['ayes', ayes],
+    ['noes', noes],
+  ] as const) {
+    for (const { party } of votes) {
+      const tally = tallies.get(party) ?? { party, ayes: 0, noes: 0 };
+      tally[side]++;
+      tallies.set(party, tally);
+    }
+  }
+  return {
+    ...division,
+    preceding_question_is_excerpt: division.preceding_question !== null,
+    house: day.house,
+    date: day.date,
+    url: day.url,
+    proof: day.proof,
+    ayes,
+    noes,
+    pairs: division.pairs.map(
+      ([one, two]): [ReturnType<typeof enrich>, ReturnType<typeof enrich>] => [
+        enrich(one),
+        enrich(two),
+      ],
+    ),
+    party_tallies: [...tallies.values()],
+  };
+}
+
+export function divisionSummary(day: Day, division: Division, members: Snapshot) {
+  const {
+    ayes: _ayes,
+    noes: _noes,
+    pairs: _pairs,
+    preceding_speech_id: _id,
+    preceding_question: _text,
+    preceding_question_is_excerpt: _excerpt,
+    ...summary
+  } = divisionDetails(day, division, members);
+  return summary;
+}
