@@ -83,6 +83,24 @@ const tableTags = new Set([
   'colgroup',
   'col',
 ]);
+const tableCellTags = new Set([
+  'p',
+  'a',
+  'b',
+  'strong',
+  'i',
+  'em',
+  'ul',
+  'ol',
+  'li',
+  'dl',
+  'dd',
+  'dt',
+  'span',
+  'inline',
+  'sup',
+  'sub',
+]);
 const htmlText = (text: string): string =>
   text
     .replaceAll('&', '&amp;')
@@ -98,29 +116,8 @@ function tableHtml(node: Node): string {
     attributes.class?.split(/\s+/).includes('italic') || attributes['font-style'] === 'italic';
   const bold = attributes['font-weight'] === 'bold';
   const element = italic ? 'i' : bold ? 'b' : tag;
-  if (
-    !tableTags.has(element) &&
-    ![
-      'p',
-      'a',
-      'b',
-      'strong',
-      'i',
-      'em',
-      'ul',
-      'ol',
-      'li',
-      'dl',
-      'dd',
-      'dt',
-      'span',
-      'inline',
-      'sup',
-      'sub',
-    ].includes(element)
-  ) {
+  if (!tableTags.has(element) && !tableCellTags.has(element))
     sourceFormat('A Hansard table contains unsupported markup.');
-  }
   const href = element === 'a' ? sourceLink(attributes.href) : null;
   const content = node.children.map(tableHtml).join('');
   if ((element === 'a' && !href) || element === 'inline') return content;

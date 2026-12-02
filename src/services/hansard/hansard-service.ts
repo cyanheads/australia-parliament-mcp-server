@@ -51,7 +51,7 @@ export function fetchSittingFile(
 }
 
 /** Parses the archive's Apache directory rows and retains their modification marker. */
-export function parseSittingListing(html: string): ListedSitting[] {
+function parseSittingListing(html: string): ListedSitting[] {
   const listed = new Map<string, string>();
   const links = html.matchAll(
     /<a\b[^>]*\bhref=["'](\d{4}-\d{2}-\d{2})\.xml["'][^>]*>[^<]*<\/a>([^\r\n]*?)(?=<\/tr\s*>|\r?\n|$)/gi,
@@ -88,7 +88,7 @@ export async function listSittings(
 }
 
 /** Returns the closest listed date strictly before and after the requested date. */
-export function nearestSittings(list: ListedSitting[], date: string): Nearest {
+function nearestSittings(list: ListedSitting[], date: string): Nearest {
   let before: string | null = null;
   let after: string | null = null;
   for (const { date: candidate } of list) {

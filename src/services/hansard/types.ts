@@ -18,7 +18,7 @@ export const VenueSchema = z
 export type Venue = z.infer<typeof VenueSchema>;
 
 /** A parsed archive position, qualified by house. */
-export const PositionIdSchema = z
+const PositionIdSchema = z
   .string()
   .regex(/^(representatives|senate)\/\d{4}-\d{2}-\d{2}\.\d+\.\d+$/)
   .describe('House-qualified position in the published day file.');
@@ -61,7 +61,7 @@ const proceedings = {
 };
 
 /** Maps a verbatim interval of the index projection to a Markdown interval. */
-export const TextSpanSchema = z.object({
+const TextSpanSchema = z.object({
   text_start: count,
   text_end: count,
   markdown_start: count,
@@ -83,7 +83,7 @@ export const SpeechSchema = z.object({
   final_paragraph: z.string().nullable(),
 });
 export type Speech = z.infer<typeof SpeechSchema>;
-export const VoterSchema = z.object({ name: z.string().min(1), term_id: z.string().nullable() });
+const VoterSchema = z.object({ name: z.string().min(1), term_id: z.string().nullable() });
 export type Voter = z.infer<typeof VoterSchema>;
 export const DivisionSchema = z.object({
   ...proceedings,

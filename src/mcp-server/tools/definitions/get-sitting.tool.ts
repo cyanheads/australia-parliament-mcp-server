@@ -1,4 +1,4 @@
-/** Read a complete sitting outline and an optional page of verbatim speeches. */
+/** Read a sitting outline and optional pages of speech summaries and verbatim speeches. */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { normalizePositionId } from '../../../services/hansard/parse-sitting.js';
@@ -42,14 +42,14 @@ const outlineSchema = z.object({
     .describe('All sitting headings.'),
   speeches: z
     .array(speechSummarySchema.omit(inherited).describe('One speech in the outline.'))
-    .describe('All speeches in document order, independent of text pagination.'),
+    .describe('Requested speech summaries in document order, independent of text pagination.'),
   divisions: z
     .array(divisionSummarySchema.omit(inherited).describe('One recorded division in the outline.'))
     .describe('All recorded divisions in document order.'),
 });
 export const getSittingTool = tool('auparl_get_sitting', {
   description:
-    'Read the full outline, bill tags and divisions for a House or Senate sitting since February 2006. Supply house and date, or a house-qualified speech ID. Add include_text to read the surrounding speeches. Proof Hansard and positional IDs can change after a reparse.',
+    'Read the headings, bill tags and divisions for a House or Senate sitting since February 2006. Supply house and date, or a house-qualified speech ID. Choose outline page or full to include speech summaries. Add include_text to read complete speeches around a position. Proof Hansard and positional IDs can change after a reparse.',
   annotations,
   input: z.object({
     house: optionalField(HouseSchema).describe('House for a date lookup. Omit with speech_id.'),
@@ -57,13 +57,33 @@ export const getSittingTool = tool('auparl_get_sitting', {
     speech_id: optionalField(z.string().trim()).describe(
       'House-qualified speech ID from auparl_search_speeches or a full OpenAustralia speech ID. Omit house and date.',
     ),
+    outline: z
+      .enum(['headings', 'page', 'full'])
+      .default('headings')
+      .describe(
+        'Include no speech summaries (headings), a page of summaries, or all summaries (full). Every mode includes headings, bills and divisions.',
+      ),
+    outline_offset: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe('Zero-based speech summary offset with outline set to page. Defaults to 0.'),
+    outline_limit: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe(
+        'Speech summaries per page with outline set to page. Defaults to 25. Requests over 100 return at most 100 and a notice.',
+      ),
     include_text: z
       .boolean()
       .default(false)
-      .describe('Include a page of complete speeches alongside the full outline.'),
+      .describe('Include a page of complete speeches alongside the requested outline.'),
     start: z
       .union([
-        z.number().int().nonnegative().describe('Zero-based speech position in the outline.'),
+        z.number().int().nonnegative().describe('Zero-based speech position in the sitting.'),
         z
           .string()
           .trim()
@@ -91,12 +111,12 @@ export const getSittingTool = tool('auparl_get_sitting', {
     date: SittingDaySchema.shape.date,
     outline: outlineSchema
       .nullable()
-      .describe('Complete sitting outline, including when a requested speech ID is stale.'),
+      .describe('Requested sitting outline, including when a requested speech ID is stale.'),
     texts: z
       .array(
         z
           .object({
-            id: z.string().describe('House-qualified speech ID from the outline.'),
+            id: z.string().describe('House-qualified speech ID.'),
             markdown: z.string().describe('Complete speech text rendered as Markdown.'),
           })
           .describe('One complete speech.'),
@@ -109,13 +129,19 @@ export const getSittingTool = tool('auparl_get_sitting', {
       .describe(
         'Next zero-based speech position to pass as start with include_text enabled, or null when there is no continuation.',
       ),
+    next_outline_offset: z
+      .number()
+      .int()
+      .nonnegative()
+      .nullable()
+      .describe('Next outline_offset for speech summaries, or null when there is no continuation.'),
     totalCount: z
       .number()
       .int()
       .nonnegative()
       .nullable()
       .describe(
-        'Total number of speeches in the sitting outline, or null when the sitting is unavailable.',
+        'Total number of speeches in the sitting, or null when the sitting is unavailable.',
       ),
     before: z.iso.date().nullable().describe('Nearest earlier sitting on a non-sitting date.'),
     after: z.iso.date().nullable().describe('Nearest later sitting on a non-sitting date.'),
@@ -136,6 +162,12 @@ export const getSittingTool = tool('auparl_get_sitting', {
       when: 'The text cursor is malformed or belongs to another sitting.',
       recovery:
         'Enable include_text to use start or limit, and use a speech ID from this sitting or a zero-based position.',
+    },
+    {
+      reason: 'invalid_outline_paging',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A speech summary offset or limit is supplied without outline page mode.',
+      recovery: 'Set outline to page to use outline_offset or outline_limit.',
     },
     {
       reason: 'invalid_date',
@@ -161,6 +193,11 @@ export const getSittingTool = tool('auparl_get_sitting', {
   ],
   async handler(input, ctx) {
     const { key, id } = sittingKey(input.house, input.date, input.speech_id);
+    if (
+      input.outline !== 'page' &&
+      (input.outline_offset !== undefined || input.outline_limit !== undefined)
+    )
+      throw ctx.fail('invalid_outline_paging');
     let cursorId: string | null = null;
     if (typeof input.start === 'string') {
       const cursor = normalizePositionId(input.start);
@@ -179,17 +216,39 @@ export const getSittingTool = tool('auparl_get_sitting', {
         outline: null,
         texts: [],
         next_start: null,
+        next_outline_offset: null,
         totalCount: null,
       };
     const members = await getMembersService().snapshot(ctx.signal);
     notices.push(...members.notices);
+    const totalCount = day.speeches.length;
+    const outlineOffset = input.outline_offset ?? 0;
+    const outlineLimit = input.outline_limit ?? 25;
+    const outlineEnd = outlineOffset + Math.min(outlineLimit, 100);
+    let speechRows: typeof day.speeches = [];
+    let nextOutlineOffset: number | null = null;
+    if (input.outline === 'full') speechRows = day.speeches;
+    if (input.outline === 'page') {
+      speechRows = day.speeches.slice(outlineOffset, outlineEnd);
+      if (outlineEnd < totalCount) nextOutlineOffset = outlineEnd;
+      if (outlineLimit > 100)
+        notices.push(
+          nextOutlineOffset === null
+            ? 'Outline pages are limited to 100 speech summaries.'
+            : 'Outline pages are limited to 100 speech summaries. Continue at next_outline_offset.',
+        );
+      if (outlineOffset > 0 && outlineOffset >= totalCount)
+        notices.push(
+          `Outline offset ${outlineOffset} is at or past the end of the sitting (${totalCount} speeches).`,
+        );
+    }
     const groups = Map.groupBy(day.headings, (h) => h.venue);
     const outline = {
       proof: day.proof,
       url: day.url,
       bills: day.bills,
       headings: [...groups].map(([venue, headings]) => ({ venue, headings })),
-      speeches: day.speeches.map((s) => speechSummary(day, s, members)),
+      speeches: speechRows.map((s) => speechSummary(day, s, members)),
       divisions: day.divisions.map((d) => divisionSummary(day, d, members)),
     };
     const selected = id === null ? 0 : day.speeches.findIndex((s) => s.id === id);
@@ -201,7 +260,9 @@ export const getSittingTool = tool('auparl_get_sitting', {
           : day.speeches.findIndex((s) => s.id === cursorId);
     if (selected < 0 || start < 0) {
       notices.push(
-        'The speech ID is absent from the current file. Select a speech from the returned outline.',
+        input.outline === 'full'
+          ? 'The speech ID is absent from the current file. Select a speech from the returned outline.'
+          : 'The speech ID is absent from the current file. Use house and date with outline set to page to browse current speech IDs.',
       );
       return {
         ...base,
@@ -209,13 +270,19 @@ export const getSittingTool = tool('auparl_get_sitting', {
         outline,
         texts: [],
         next_start: null,
-        totalCount: day.speeches.length,
+        next_outline_offset: nextOutlineOffset,
+        totalCount,
       };
     }
     const limit = input.limit ?? 10;
-    if (limit > 100)
-      notices.push('Text pages are limited to 100 complete speeches. Continue at next_start.');
     const end = start + Math.min(100, limit);
+    const nextStart = input.include_text && end < totalCount ? end : null;
+    if (limit > 100)
+      notices.push(
+        nextStart === null
+          ? 'Text pages are limited to 100 complete speeches.'
+          : 'Text pages are limited to 100 complete speeches. Continue at next_start.',
+      );
     const texts = input.include_text
       ? day.speeches.slice(start, end).map((s) => ({ id: s.id, markdown: s.markdown }))
       : [];
@@ -224,9 +291,10 @@ export const getSittingTool = tool('auparl_get_sitting', {
       found: true,
       outline,
       texts,
-      totalCount: day.speeches.length,
-      next_start: input.include_text && end < day.speeches.length ? end : null,
+      totalCount,
+      next_start: nextStart,
+      next_outline_offset: nextOutlineOffset,
     };
   },
-  format: formatRecords,
+  format: (result) => formatRecords(result, { compact: true }),
 });

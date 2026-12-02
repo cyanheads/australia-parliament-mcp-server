@@ -83,7 +83,7 @@ describe('auparl_get_sitting', () => {
     );
     routes.set(houseFile, () => new Response(xml));
     routes.set(originalFile, () => new Response(null, { status: 404 }));
-    const reply = await finish(runToolContract(getSittingTool, { house, date }));
+    const reply = await finish(runToolContract(getSittingTool, { house, date, outline: 'full' }));
     expect(success(reply)).toMatchObject({
       found: true,
       outline: {
@@ -95,6 +95,23 @@ describe('auparl_get_sitting', () => {
       },
     });
     expect(contents(reply)).not.toContain(generic);
+    const full = getSittingTool.output.parse(success(reply));
+    expect(full.outline?.speeches[0]).toMatchObject({
+      id: `representatives/${date}.1.1`,
+      major_heading: 'Motions',
+      minor_heading: null,
+      bills: [
+        { id: 'r1234', title: 'First Bill', url: billUrl },
+        { id: null, title: 'Appropriation Bill (No. 1)', url: null },
+        { id: null, title: 'Supply Bill', url: null },
+      ],
+    });
+    expect(full.outline?.speeches[1]).toMatchObject({
+      id: `representatives/${date}.1.3`,
+      major_heading: 'Motions',
+      minor_heading: 'Question put',
+      bills: [],
+    });
   });
 
   it('keeps archived website addresses and their punctuation in speech text', async () => {
@@ -151,6 +168,7 @@ describe('auparl_get_sitting', () => {
         speech_id: `uk.org.publicwhip/debate/${date}.1.3`,
         house: '',
         date: '',
+        outline: 'full',
         include_text: true,
         limit: 200,
       }),
@@ -213,6 +231,7 @@ describe('auparl_get_sitting', () => {
           runToolContract(getSittingTool, {
             house,
             date,
+            outline: 'full',
             include_text: true,
             start: 101,
           }),
@@ -233,6 +252,7 @@ describe('auparl_get_sitting', () => {
           runToolContract(getSittingTool, {
             house,
             date,
+            outline: 'full',
             include_text: true,
             start,
           }),
@@ -253,7 +273,9 @@ describe('auparl_get_sitting', () => {
     const stale = `representatives/${date}.9.99`;
     for (const selector of [{ speech_id: stale }, { house, date, start: stale }]) {
       const result = success(
-        await finish(runToolContract(getSittingTool, { ...selector, include_text: true })),
+        await finish(
+          runToolContract(getSittingTool, { ...selector, outline: 'full', include_text: true }),
+        ),
       );
       expect(result).toMatchObject({
         found: false,
@@ -273,6 +295,111 @@ describe('auparl_get_sitting', () => {
     }
   });
 
+  it('uses the same outline metadata for compact, full and independent summary pages', async () => {
+    routes.set(houseFile, () => new Response(sittingXml(date, house, 100)));
+    routes.set(originalFile, () => new Response(originalXml(date)));
+    const call = async (input: Record<string, unknown>) => {
+      const reply = await finish(runToolContract(getSittingTool, input));
+      return { reply, data: getSittingTool.output.parse(success(reply)) };
+    };
+    const { data: full } = await call({ house, date, outline: 'full' });
+    const speechId = `representatives/${date}.1.3`;
+    const { reply, data: compact } = await call({
+      speech_id: speechId,
+      include_text: true,
+      limit: 1,
+    });
+    expect(compact.outline).toEqual({ ...full.outline, speeches: [] });
+    expect(compact).toMatchObject({
+      found: true,
+      totalCount: 103,
+      next_outline_offset: null,
+      next_start: 2,
+      texts: [{ id: speechId }],
+    });
+    expect(contents(reply)).toMatch(/^`{3,}json\n\{"found":true,/u);
+    expect(contents(reply)).toContain(`[${dayUrl}](<${dayUrl}>)`);
+
+    const { data: first } = await call({
+      house,
+      date,
+      outline: 'page',
+      outline_limit: 101,
+      include_text: true,
+      start: 2,
+      limit: 1,
+    });
+    expect(first.outline?.speeches).toEqual(full.outline?.speeches.slice(0, 100));
+    expect(first).toMatchObject({
+      next_outline_offset: 100,
+      next_start: 3,
+      notices: [
+        'Outline pages are limited to 100 speech summaries. Continue at next_outline_offset.',
+      ],
+      texts: [{ id: `representatives/${date}.2.1` }],
+    });
+    const { data: last } = await call({
+      house,
+      date,
+      outline: 'page',
+      outline_offset: first.next_outline_offset,
+      outline_limit: 101,
+      include_text: true,
+      start: 102,
+      limit: 101,
+    });
+    expect(last.outline?.speeches).toEqual(full.outline?.speeches.slice(100));
+    expect(last).toMatchObject({
+      next_outline_offset: null,
+      next_start: null,
+      totalCount: 103,
+      texts: [{ id: full.outline?.speeches[102]?.id }],
+      notices: [
+        'Outline pages are limited to 100 speech summaries.',
+        'Text pages are limited to 100 complete speeches.',
+      ],
+    });
+    const { data: exhausted } = await call({ house, date, outline: 'page', outline_offset: 104 });
+    expect(exhausted).toMatchObject({
+      found: true,
+      outline: { speeches: [] },
+      next_outline_offset: null,
+      notices: ['Outline offset 104 is at or past the end of the sitting (103 speeches).'],
+    });
+  });
+
+  it('gives a compact stale-ID recovery path and preserves a requested summary page', async () => {
+    routes.set(houseFile, () => new Response(sittingXml(date)));
+    routes.set(originalFile, () => new Response(null, { status: 404 }));
+    const stale = `representatives/${date}.9.99`;
+    const compact = success(await finish(runToolContract(getSittingTool, { speech_id: stale })));
+    expect(compact).toMatchObject({
+      found: false,
+      totalCount: 3,
+      outline: { speeches: [] },
+      next_outline_offset: null,
+      notices: [expect.stringContaining('Use house and date with outline set to page')],
+    });
+    const page = success(
+      await finish(
+        runToolContract(getSittingTool, {
+          speech_id: stale,
+          include_text: true,
+          outline: 'page',
+          outline_offset: 1,
+          outline_limit: 1,
+        }),
+      ),
+    );
+    expect(page).toMatchObject({
+      found: false,
+      outline: { speeches: [{ id: `representatives/${date}.1.3` }] },
+      next_outline_offset: 2,
+      texts: [],
+      next_start: null,
+    });
+  });
+
   it.each([
     [
       { speech_id: '2023-09-04.1.1' },
@@ -290,6 +417,16 @@ describe('auparl_get_sitting', () => {
       'invalid_start',
       'Enable include_text to use start or limit, and use a speech ID from this sitting or a zero-based position.',
     ],
+    [
+      { house, date, outline: 'full' as const, outline_limit: 25 },
+      'invalid_outline_paging',
+      'Set outline to page to use outline_offset or outline_limit.',
+    ],
+    [
+      { house, date, outline_offset: 0 },
+      'invalid_outline_paging',
+      'Set outline to page to use outline_offset or outline_limit.',
+    ],
   ])('rejects the invalid selector %j', async (input, reason, hint) => {
     failure(
       await runToolContract(getSittingTool, input),
@@ -300,18 +437,23 @@ describe('auparl_get_sitting', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('returns a schema error for a negative text position', async () => {
+  it.each([
+    ['start', -1],
+    ['outline_offset', -1],
+    ['outline_limit', 0],
+    ['outline', 'summaries'],
+  ])('returns a schema error for invalid %s', async (field, value) => {
     const result = await runToolContract(getSittingTool, {
       house,
       date,
       include_text: true,
-      start: -1,
+      [field]: value,
     });
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
-      error: { code: JsonRpcErrorCode.InvalidParams, data: { issues: [{ path: ['start'] }] } },
+      error: { code: JsonRpcErrorCode.InvalidParams, data: { issues: [{ path: [field] }] } },
     });
-    expect(contents(result)).toContain('start');
+    expect(contents(result)).toContain(field);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -455,12 +597,15 @@ describe('shared live sitting lookup', () => {
   `;
 
   it('distinguishes coverage misses from confirmed non-sitting days', async () => {
-    const early = success(await runToolContract(getSittingTool, { house, date: '2006-02-06' }));
+    const early = success(
+      await runToolContract(getSittingTool, { house, date: '2006-02-06', outline: 'page' }),
+    );
     expect(early).toMatchObject({
       found: false,
       outline: null,
       texts: [],
       next_start: null,
+      next_outline_offset: null,
       before: null,
       after: null,
       notices: ['Hansard coverage begins on 2006-02-07.'],
