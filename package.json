@@ -94,7 +94,7 @@
     "access": "public"
   },
   "dependencies": {
-    "@cyanheads/mcp-ts-core": "0.13.25",
+    "@cyanheads/mcp-ts-core": "^0.13.26",
     "better-sqlite3": "^13.2.0",
     "fast-xml-parser": "^5.12.1",
     "fast-xml-validator": "^1.4.4",
