@@ -6,10 +6,11 @@ import { defineMirror, type MirrorRunOptions } from '@cyanheads/mcp-ts-core/mirr
 import { z } from 'zod';
 import { DateSchema, HouseSchema, SittingDaySchema, type SittingKey } from '../hansard/types.js';
 import type { MemberSnapshot } from '../members/member-snapshot.js';
-import type { PersonIdentity } from '../members/member-types.js';
+import type { MemberHistory } from '../members/member-types.js';
+import { literalIndexReady } from './literal-index.js';
+import { memberActivity } from './member-activity.js';
 import { createMirrorReadProcess } from './mirror-read-process.js';
 import {
-  memberStats,
   type SearchDivisionsInput,
   type SearchSpeechesInput,
   searchDivisions,
@@ -118,6 +119,11 @@ function createMirrorService(path: string) {
       const lifecycle = await status();
       // FTS5 checks both its own structure and its agreement with the speeches table.
       db.exec("INSERT INTO speeches_fts(speeches_fts, rank) VALUES ('integrity-check', 1);");
+      if (literalIndexReady(db)) {
+        db.exec(
+          "INSERT INTO speeches_literal_fts(speeches_literal_fts, rank) VALUES ('integrity-check', 1);",
+        );
+      }
       return { ...lifecycle, integrity, fts: true };
     },
     /** Read any committed day, including days already imported during init. */
@@ -132,8 +138,8 @@ function createMirrorService(path: string) {
       searchSpeeches(reader, input, members, signal),
     searchDivisions: (input: SearchDivisionsInput, members: MemberSnapshot, signal?: AbortSignal) =>
       searchDivisions(reader, input, members, signal),
-    memberStats: (identity: PersonIdentity, members: MemberSnapshot) =>
-      memberStats(mirror, identity, members),
+    memberActivity: (members: MemberHistory[], signal?: AbortSignal) =>
+      memberActivity(reader, members, signal),
     ready: () => mirror.ready(),
     async close() {
       await reader.close();

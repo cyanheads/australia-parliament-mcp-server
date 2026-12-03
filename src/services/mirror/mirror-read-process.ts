@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { internalError, serviceUnavailable, timeout } from '@cyanheads/mcp-ts-core/errors';
-import { type MirrorPageQuery, mirrorPageReply } from './mirror-page.js';
+import { type MirrorReadQuery, mirrorPageReply } from './mirror-page.js';
 
 const readSlots = 2;
 const readDeadlineMs = 30_000;
@@ -11,7 +11,7 @@ const entry = fileURLToPath(
   new URL(source ? './mirror-page-worker.ts' : './mirror-page-worker.js', import.meta.url),
 );
 
-function run(path: string, query: MirrorPageQuery | null, signal: AbortSignal): Promise<string> {
+function run(path: string, query: MirrorReadQuery, signal: AbortSignal): Promise<string> {
   const input = JSON.stringify(query);
   return new Promise((resolve, reject) => {
     const child = spawn(source && !process.versions.bun ? 'bun' : process.execPath, [entry, path], {
@@ -53,12 +53,12 @@ function busy() {
   });
 }
 
-/** Admit only a bounded number of reads across both search tools. */
+/** Share the read limit across mirror searches and member activity batches. */
 export function createMirrorReadProcess(path: string) {
   const closing = new AbortController();
   const active = new Set<Promise<string>>();
   return {
-    async read(query: MirrorPageQuery | null, caller?: AbortSignal) {
+    async read(query: MirrorReadQuery, caller?: AbortSignal) {
       caller?.throwIfAborted();
       closing.signal.throwIfAborted();
       if (active.size >= readSlots) throw busy();

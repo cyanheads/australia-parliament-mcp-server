@@ -7,6 +7,12 @@ export const HouseSchema = z
   .describe('House of the federal Parliament.');
 export type House = z.infer<typeof HouseSchema>;
 
+/** Display names for per-house archive coverage. */
+export const houseLabels = {
+  representatives: 'House of Representatives',
+  senate: 'Senate',
+} satisfies Record<House, string>;
+
 /** A real calendar date in Canberra. */
 export const DateSchema = z.iso.date().describe('Canberra calendar date, YYYY-MM-DD.');
 export const SittingKeySchema = z.object({ house: HouseSchema, date: DateSchema });

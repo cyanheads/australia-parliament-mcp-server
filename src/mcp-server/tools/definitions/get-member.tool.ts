@@ -3,7 +3,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { memberHistorySchema, memberIdSchema } from '../../../services/members/member-types.js';
 import { getMembersService } from '../../../services/members/members-service.js';
-import { memberStatsSchema } from '../../../services/mirror/mirror-reader.js';
+import { memberStatsSchema } from '../../../services/mirror/member-activity.js';
 import { getMirrorService } from '../../../services/mirror/mirror-service.js';
 import { annotations, creditSchema, formatRecords, memberCredit } from '../tool-fields.js';
 
@@ -56,6 +56,22 @@ export const getMemberTool = tool('auparl_get_member', {
   }),
   errors: [
     {
+      reason: 'mirror_busy',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      thrownBy: 'service',
+      retryable: true,
+      when: 'Other reads occupy the mirror or SQLite holds a lock.',
+      recovery: 'Wait briefly and retry the same member IDs.',
+    },
+    {
+      reason: 'mirror_timeout',
+      code: JsonRpcErrorCode.Timeout,
+      thrownBy: 'service',
+      retryable: true,
+      when: 'The member activity read exceeds its execution deadline.',
+      recovery: 'Retry with fewer member IDs.',
+    },
+    {
       reason: 'invalid_id',
       code: JsonRpcErrorCode.ValidationError,
       when: 'An input is neither a PHID nor a prefixed OpenAustralia identifier.',
@@ -89,25 +105,16 @@ export const getMemberTool = tool('auparl_get_member', {
     const snapshot = await getMembersService().snapshot(ctx.signal);
     const mirror = getMirrorService();
     const notices = [...snapshot.notices];
-    const results = await Promise.all(
-      ids.slice(0, 25).map(async (id) => {
-        const member = snapshot.history(id);
-        if (!member) return { id, found: false as const };
-        const identity = {
-          phid: member.phid,
-          person_id: member.person_id,
-          term_id: null,
-          name: member.name,
-        };
-        return {
-          id,
-          found: true as const,
-          member,
-          activity: (await mirror?.memberStats(identity, snapshot)) ?? null,
-        };
-      }),
+    const requested = ids.slice(0, 25).map((id) => ({ id, member: snapshot.history(id) }));
+    const members = [...new Set(requested.flatMap(({ member }) => (member ? [member] : [])))];
+    const activity =
+      mirror && members.length ? await mirror.memberActivity(members, ctx.signal) : undefined;
+    const results = requested.map(({ id, member }) =>
+      member
+        ? { id, found: true as const, member, activity: activity?.get(member) ?? null }
+        : { id, found: false as const },
     );
-    if (mirror && results.some((row) => row.found && !row.activity))
+    if (activity === null)
       notices.push('Activity counts are unavailable during mirror initialization.');
     if (results.some((row) => !row.found))
       notices.push('An identifier was not found. Use auparl_search_members to resolve a name.');

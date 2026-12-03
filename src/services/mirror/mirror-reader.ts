@@ -1,12 +1,13 @@
-/** Transactional Hansard searches and member activity totals. */
+/** Transactional searches over indexed Hansard speeches and divisions. */
 import { randomUUID } from 'node:crypto';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
-import type { Mirror, SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
+import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
 import {
   COVERAGE_START,
   DivisionSchema,
   type House,
+  houseLabels,
   SittingDaySchema,
   SpeechSchema,
   type Venue,
@@ -22,6 +23,7 @@ import {
 import {
   browseSource,
   type Filter,
+  type LoadedSittings,
   type MirrorPageQuery,
   type PartyPeriod,
 } from './mirror-page.js';
@@ -56,36 +58,6 @@ export const divisionSearchRowSchema = divisionSummarySchema
   })
   .describe('One recorded division and any requested member vote status.');
 
-/** Counts and boundaries of indexed parliamentary activity. */
-export const memberStatsSchema = z
-  .object({
-    speech_count: z
-      .number()
-      .int()
-      .describe('Number of indexed speeches attributed to this person.'),
-    first_speech: z
-      .string()
-      .nullable()
-      .describe('Earliest indexed speech date, or null with no speeches.'),
-    last_speech: z
-      .string()
-      .nullable()
-      .describe('Latest indexed speech date, or null with no speeches.'),
-    division_count: z
-      .number()
-      .int()
-      .describe('Number of indexed divisions with this person named as an aye or no voter.'),
-    first_division: z
-      .string()
-      .nullable()
-      .describe('Earliest indexed date this person voted aye or no, or null with none.'),
-    last_division: z
-      .string()
-      .nullable()
-      .describe('Latest indexed date this person voted aye or no, or null with none.'),
-  })
-  .describe('Activity within the loaded Hansard coverage.');
-
 /** Filter and pagination inputs common to the two searches. */
 export interface SearchDivisionsInput {
   bill?: string | undefined;
@@ -96,10 +68,11 @@ export interface SearchDivisionsInput {
   member?: string | undefined;
   offset: number;
   until?: string | undefined;
+  vote?: ('aye' | 'no' | 'paired')[] | undefined;
 }
 
 /** Speech search adds FTS, venue, speaker, and dated party. */
-export interface SearchSpeechesInput extends Omit<SearchDivisionsInput, 'member'> {
+export interface SearchSpeechesInput extends Omit<SearchDivisionsInput, 'member' | 'vote'> {
   include_full_text?: boolean | undefined;
   order?: 'newest' | 'relevance' | undefined;
   party?: string | undefined;
@@ -112,10 +85,6 @@ export interface SearchSpeechesInput extends Omit<SearchDivisionsInput, 'member'
 const baseRow = SittingDaySchema.pick({ house: true, date: true, url: true, proof: true });
 const storedSpeech = SpeechSchema.omit({ text: true });
 const scalarCount = z.object({ total: z.number() });
-const activityRow = scalarCount.extend({
-  first: z.string().nullable(),
-  last: z.string().nullable(),
-});
 const selectDay = 's.house, s.date, s.url, s.proof';
 const fold = (value: string) => value.trim().toLowerCase();
 
@@ -158,13 +127,9 @@ function isBillId(text: string) {
   return /^[rs]\d+$/iu.test(text.trim());
 }
 
-function identities(
-  identity: PersonIdentity,
-  snapshot: MemberSnapshot,
-  oneTerm: boolean,
-): string[] {
-  if (identity.term_id && oneTerm) return [identity.term_id];
-  const id = identity.phid ?? identity.person_id ?? identity.term_id;
+function identities(identity: PersonIdentity, snapshot: MemberSnapshot): string[] {
+  if (identity.term_id) return [identity.term_id];
+  const id = identity.phid ?? identity.person_id;
   return id === null ? [] : (snapshot.history(id)?.seat_terms ?? []).map(({ id }) => id);
 }
 
@@ -177,13 +142,33 @@ function emptyResult<Row>(notices: string[]): {
   return { rows: [], total: 0, next_offset: null, notices };
 }
 
-function coverageNotices(input: SearchDivisionsInput) {
+function coverageNotices(
+  input: SearchSpeechesInput | SearchDivisionsInput,
+  latest?: LoadedSittings,
+) {
   const notices: string[] = [];
   if (
     (input.from && input.from < COVERAGE_START) ||
     (input.until && input.until < COVERAGE_START)
   ) {
     notices.push(`The Hansard archive starts on ${COVERAGE_START}.`);
+  }
+  const through = input.until ?? input.from;
+  if (through && latest) {
+    const house = 'venue' in input && input.venue ? 'representatives' : input.house;
+    const houses: House[] = house ? [house] : ['representatives', 'senate'];
+    for (const selected of houses) {
+      const date = latest[selected];
+      if (date === null && through >= COVERAGE_START) {
+        notices.push(
+          `No ${houseLabels[selected]} sittings are indexed. Check coverage and failed days with auparl_list_reference.`,
+        );
+      } else if (date && through > date) {
+        notices.push(
+          `Latest indexed Hansard for ${houseLabels[selected]}: ${date}. Later sittings may not be indexed yet.`,
+        );
+      }
+    }
   }
   return notices;
 }
@@ -211,9 +196,7 @@ function pageQuery(
   source: string,
   filters: Filter[],
   fields: string,
-  order: string,
   input: SearchDivisionsInput,
-  fieldParams: (string | number)[] = [],
 ): MirrorPageQuery {
   const { sql, params } = where(filters);
   const relation = `FROM ${source} ${sql}`;
@@ -222,9 +205,8 @@ function pageQuery(
     page: [
       `
       SELECT ${fields} ${relation}
-      ORDER BY ${order} s.date DESC, s.house, p.ordinal, p.id LIMIT ? OFFSET ?
+      ORDER BY s.date DESC, s.house, p.ordinal, p.id LIMIT ? OFFSET ?
     `,
-      ...fieldParams,
       ...params,
       input.limit,
       input.offset,
@@ -286,7 +268,7 @@ const divisionRow = z
     proof: z.union([z.literal(0), z.literal(1)]).nullable(),
   })
   .extend(baseRow.omit({ proof: true }).shape);
-const speechRow = divisionRow.extend({ text: z.string(), marked: z.string().nullable() });
+const speechRow = divisionRow.extend({ text: z.string(), match_index: z.number().optional() });
 const asDay = (row: z.infer<typeof divisionRow>) => ({
   house: row.house,
   date: row.date,
@@ -305,7 +287,6 @@ export async function searchSpeeches(
     throw validationError('Relevance ordering requires a text query.', { reason: 'invalid_query' });
   }
   const match = input.query === undefined ? undefined : compileSpeechQuery(input.query);
-  const notices = coverageNotices(input);
   const filters = proceedingFilters(input);
   if (input.venue) {
     filters.push(['p.venue = ?', input.venue]);
@@ -328,7 +309,8 @@ export async function searchSpeeches(
   if (input.speaker !== undefined) {
     const member = members.resolveMember(input.speaker);
     if (!member) {
-      await reader.read(null, signal);
+      const { latestLoaded } = await reader.read(null, signal);
+      const notices = coverageNotices(input, latestLoaded);
       notices.push(
         'No member matched the speaker. Use auparl_search_members to find a name or ID.',
       );
@@ -336,29 +318,37 @@ export async function searchSpeeches(
     }
     filters.push([
       'p.term_id IN (SELECT value FROM json_each(?))',
-      JSON.stringify(identities(member, members, true)),
+      JSON.stringify(identities(member, members)),
     ]);
   }
-  if (match) filters.push(['speeches_fts MATCH ?', match]);
-  const marker = randomUUID();
-  const highlight = match && !input.include_full_text;
-  const source = match
-    ? 'speeches_fts JOIN speeches AS p ON p.rowid = speeches_fts.rowid JOIN sittings AS s ON s.id = p.sitting_id'
-    : input.speaker
-      ? 'speeches AS p JOIN sittings AS s ON s.id = p.sitting_id'
-      : browseSource('speeches', !input.talk_type);
-  const fields = `${selectDay}, p.document, p.text, ${highlight ? 'highlight(speeches_fts, 0, ?, ?)' : 'NULL'} AS marked`;
-  const query = pageQuery(
-    source,
-    filters,
-    fields,
-    input.order === 'relevance' ? 'bm25(speeches_fts), ' : '',
-    input,
-    highlight ? [marker, ''] : [],
-  );
+  const defaultSpeechTypes = input.talk_type === undefined;
+  const dates = dayFilters(input);
+  const query: MirrorPageQuery = match
+    ? {
+        offset: input.offset,
+        textSearch: {
+          match,
+          dates,
+          filters,
+          defaultSpeechTypes,
+          needsSitting: dates.length > 0 || input.party !== undefined,
+          limit: input.limit,
+          relevance: input.order === 'relevance',
+          marker: input.include_full_text ? null : randomUUID(),
+        },
+      }
+    : pageQuery(
+        input.speaker
+          ? 'speeches AS p JOIN sittings AS s ON s.id = p.sitting_id'
+          : browseSource('speeches', defaultSpeechTypes),
+        filters,
+        `${selectDay}, p.document, p.text`,
+        input,
+      );
   if (input.venue) query.unknownVenue = unknownVenueQuery(input.from, input.until);
   if (input.party) query.parties = projectParties(members);
-  const { rows, total, unknown } = await reader.read(query, signal);
+  const { rows, total, unknown, latestLoaded } = await reader.read(query, signal);
+  const notices = coverageNotices(input, latestLoaded);
   if (unknown > 0)
     notices.push(
       `The venue filter omitted ${unknown} indexed House sitting days with an unknown venue split.`,
@@ -373,7 +363,7 @@ export async function searchSpeeches(
         ...speechSummary(asDay(row), complete, members),
         ...(input.include_full_text
           ? { text: speech.markdown, excerpt: null, cut_start: false, cut_end: false }
-          : speechExcerpt(complete, row.marked?.indexOf(marker) ?? -1)),
+          : speechExcerpt(complete, row.match_index ?? -1)),
       };
     }),
     total,
@@ -388,27 +378,37 @@ export async function searchDivisions(
   members: MemberSnapshot,
   signal?: AbortSignal,
 ) {
-  const notices = coverageNotices(input);
   const member = input.member === undefined ? undefined : members.resolveMember(input.member);
   if (input.member !== undefined && !member) {
-    await reader.read(null, signal);
+    const { latestLoaded } = await reader.read(null, signal);
+    const notices = coverageNotices(input, latestLoaded);
     notices.push(
       'No member matched that name or ID. Use auparl_search_members to find the member.',
     );
     return emptyResult<z.infer<typeof divisionSearchRowSchema>>(notices);
   }
-  const terms = new Set(member ? identities(member, members, true) : []);
+  const terms = new Set(member ? identities(member, members) : []);
   const listed = ({ term_id }: { term_id: string | null }) =>
     term_id !== null && terms.has(term_id.replace(/^uk\.org\.publicwhip\//u, ''));
   const filters = proceedingFilters(input);
+  if (input.vote) {
+    // The member annotation gives an aye precedence over a no, then a pairing.
+    filters.push([
+      `p.id IN (SELECT division_id FROM votes WHERE term_id IN (SELECT value FROM json_each(?))
+        GROUP BY division_id HAVING (CASE WHEN max(side = 'aye') THEN 'aye'
+          WHEN max(side = 'no') THEN 'no' ELSE 'paired' END) IN (SELECT value FROM json_each(?)))`,
+      JSON.stringify([...terms]),
+      JSON.stringify(input.vote),
+    ]);
+  }
   const query = pageQuery(
     browseSource('divisions', false),
     filters,
     `${selectDay}, p.document`,
-    '',
     input,
   );
-  const { rows, total } = await reader.read(query, signal);
+  const { rows, total, latestLoaded } = await reader.read(query, signal);
+  const notices = coverageNotices(input, latestLoaded);
   let unknownService = false;
   const results = rows.map((raw) => {
     const row = divisionRow.parse(raw);
@@ -431,43 +431,4 @@ export async function searchDivisions(
       'The available service history could not establish membership on some division dates.',
     );
   return finishPage(input, results, total, notices);
-}
-
-/** Count speeches and distinct recorded aye/no divisions across a member's seat terms. */
-export async function memberStats(
-  mirror: Mirror,
-  identity: PersonIdentity,
-  members: MemberSnapshot,
-) {
-  if (!(await mirror.ready())) return null;
-  const db = await mirror.raw();
-  const terms = JSON.stringify(identities(identity, members, false));
-  return db.transaction(() => {
-    const speeches = activityRow.parse(
-      db
-        .prepare(`
-      SELECT count(*) AS total, min(s.date) AS first, max(s.date) AS last
-      FROM speeches AS p JOIN sittings AS s ON s.id = p.sitting_id
-      WHERE p.term_id IN (SELECT value FROM json_each(?))
-    `)
-        .get(terms),
-    );
-    const divisions = activityRow.parse(
-      db
-        .prepare(`
-      SELECT count(DISTINCT v.division_id) AS total, min(s.date) AS first, max(s.date) AS last
-      FROM votes AS v JOIN sittings AS s ON s.id = v.sitting_id
-      WHERE v.term_id IN (SELECT value FROM json_each(?)) AND v.side IN ('aye', 'no')
-    `)
-        .get(terms),
-    );
-    return {
-      speech_count: speeches.total,
-      first_speech: speeches.first,
-      last_speech: speeches.last,
-      division_count: divisions.total,
-      first_division: divisions.first,
-      last_division: divisions.last,
-    };
-  });
 }

@@ -1,19 +1,35 @@
 /** @fileoverview Run one consistent mirror read in a process the serving loop can terminate. */
 import { internalError } from '@cyanheads/mcp-ts-core/errors';
 import { z } from 'zod';
-import type { MirrorPageQuery, MirrorPageReply } from './mirror-page.js';
+import { DateSchema } from '../hansard/types.js';
+import type { MirrorPageReply, MirrorReadQuery } from './mirror-page.js';
 import { createSittingStore } from './sitting-store.js';
+import { readSpeechSearch } from './speech-search-plan.js';
 
 const totalRow = z.object({ total: z.number() });
+const dateRow = z.object({ date: DateSchema }).optional();
 
-async function readPage(path: string, query: MirrorPageQuery | null): Promise<MirrorPageReply> {
+async function readPage(path: string, query: MirrorReadQuery): Promise<MirrorPageReply> {
   const store = createSittingStore(path);
   try {
     if (!(await store.readState()).completedAt) return { state: 'initializing' };
-    if (!query) return { state: 'ready', rows: [], total: 0, unknown: 0 };
-
     const db = await store.raw();
     return db.transaction(() => {
+      if (query && 'allRows' in query) {
+        const [sql, ...params] = query.allRows;
+        const rows = db.prepare(sql).all(...params);
+        return { state: 'ready', rows, total: rows.length, unknown: 0 };
+      }
+      // Failed imports have no URL. A failed refresh with a retained transcript still counts.
+      const newest = db.prepare(
+        'SELECT date FROM sittings WHERE house = ? AND url IS NOT NULL ORDER BY date DESC LIMIT 1',
+      );
+      const latestLoaded = {
+        representatives: dateRow.parse(newest.get('representatives'))?.date ?? null,
+        senate: dateRow.parse(newest.get('senate'))?.date ?? null,
+      };
+      if (!query) return { state: 'ready', rows: [], total: 0, unknown: 0, latestLoaded };
+
       if (query.parties) {
         db.exec(`CREATE TEMP TABLE term_parties (
           term_id TEXT NOT NULL, starts TEXT NOT NULL, end_exclusive TEXT, party TEXT NOT NULL,
@@ -24,15 +40,23 @@ async function readPage(path: string, query: MirrorPageQuery | null): Promise<Mi
           JSON.stringify(query.parties),
         );
       }
-      const [countSql, ...countParams] = query.count;
-      const { total } = totalRow.parse(db.prepare(countSql).get(...countParams));
-      const [pageSql, ...pageParams] = query.page;
-      const rows = total <= query.offset ? [] : db.prepare(pageSql).all(...pageParams);
       const unknown = query.unknownVenue
         ? totalRow.parse(db.prepare(query.unknownVenue[0]).get(...query.unknownVenue.slice(1)))
             .total
         : 0;
-      return { state: 'ready', rows, total, unknown };
+      if ('textSearch' in query) {
+        return {
+          state: 'ready',
+          ...readSpeechSearch(db, query.textSearch, query.offset),
+          unknown,
+          latestLoaded,
+        };
+      }
+      const [countSql, ...countParams] = query.count;
+      const { total } = totalRow.parse(db.prepare(countSql).get(...countParams));
+      const [pageSql, ...pageParams] = query.page;
+      const rows = total <= query.offset ? [] : db.prepare(pageSql).all(...pageParams);
+      return { state: 'ready', rows, total, unknown, latestLoaded };
     });
   } catch (error) {
     const cause = error instanceof Error && error.cause ? error.cause : error;
@@ -57,7 +81,7 @@ let body = '';
 for await (const chunk of process.stdin) body += chunk;
 try {
   // The serving process supplies the whole request over the private stdin pipe.
-  const query: MirrorPageQuery | null = JSON.parse(body);
+  const query: MirrorReadQuery = JSON.parse(body);
   process.stdout.write(JSON.stringify(await readPage(path, query)));
 } catch {
   process.stdout.write(JSON.stringify({ state: 'failed' } satisfies MirrorPageReply));

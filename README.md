@@ -12,9 +12,15 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/australia-parliament-mcp-server/releases/latest/download/australia-parliament-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=australia-parliament-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvYXVzdHJhbGlhLXBhcmxpYW1lbnQtbWNwLXNlcnZlciJdfQ==) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22australia-parliament-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Faustralia-parliament-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/australia-parliament-mcp-server/releases/latest/download/australia-parliament-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22australia-parliament-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Faustralia-parliament-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
+
+</div>
+
+<div align="center">
+
+**Public Hosted Server:** [https://australia-parliament.caseyjhand.com/mcp](https://australia-parliament.caseyjhand.com/mcp)
 
 </div>
 
@@ -22,7 +28,7 @@
 
 ## Overview
 
-Australian federal Hansard and recorded votes (divisions) from 7 February 2006, read from the OpenAustralia bulk archive, alongside the official service histories of federal parliamentarians from the Parliamentary Handbook. Read a sitting day or a division by date or ID, find members by name, party, or seat, and, with the optional local mirror, search speeches and divisions across sitting days. Runs as a stdio process or a local Streamable HTTP server, with no API key.
+Australian federal Hansard and recorded votes (divisions) from 7 February 2006, read from the OpenAustralia bulk archive, alongside the official service histories of federal parliamentarians from the Parliamentary Handbook. Read a sitting day or a division by date or ID, find members by name, party, or seat, and, with the optional local mirror, search speeches and divisions across sitting days. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above, with no API key.
 
 ### Tools
 
@@ -40,7 +46,7 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 
 ### `auparl_search_speeches` <sub>tool</sub>
 
-- `query` takes words, quoted phrases, uppercase `OR`, and a trailing `*`; omit it to browse by filters: `house`, `from` / `until`, `speaker` (name, PHID, or prefixed OpenAustralia ID), `party` (as of the sitting date), `venue`, `heading`, `bill` (ParlInfo ID or title words), `talk_type`. Interjections are left out unless `talk_type` asks for them
+- `query` accepts stemmed words, quoted words or phrases for unstemmed matches, uppercase `OR`, and a trailing `*`; omit it to browse by filters: `house`, `from` / `until`, `speaker` (name, PHID, or prefixed OpenAustralia ID), `party` (as of the sitting date), `venue`, `heading`, `bill` (ParlInfo ID or title words), `talk_type`. Interjections are left out unless `talk_type` asks for them
 - Each row holds a verbatim excerpt marked by `excerpt` (`match` or `opening`), `cut_start`, and `cut_end`, or the whole speech with `include_full_text: true`. `order` is `newest` (default) or `relevance`, which needs a `query`
 - Up to 100 rows per page (default 25) with an exact `total` and `next_offset`. A speaker name that matches several people fails as `ambiguous_member` with the candidates
 
@@ -48,16 +54,16 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 
 ### `auparl_get_sitting` <sub>tool</sub>
 
-- Select by `house` and `date`, or by `speech_id` alone. The default outline includes headings grouped by venue, divisions, bills, proof status, the day URL, and a total speech count. Use `outline: "page"` to browse speech summaries with `outline_offset` and `outline_limit` (default 25, up to 100). Continue at `next_outline_offset`, or use `outline: "full"` for every speech summary.
+- Select by `house` and `date`, or by `speech_id` alone. The default outline includes headings grouped by venue, divisions, bills, proof status, the day URL, and a total speech count. Use `outline: "page"` to browse speech summaries with `outline_offset` and `outline_limit` (default 25, up to 100). Continue at `next_outline_offset`, or use `outline: "full"` for every speech summary. For text alone, use `outline: "none"` with `include_text: true`. The day URL and proof status accompany the text.
 - `include_text: true` adds complete speeches as Markdown, up to 100 per page (default 10), from `start` (a position or speech ID, defaulting to the selected speech); continue with `next_start`
-- `found: false` comes with `before` / `after` (the nearest sitting dates) for a non-sitting date, or with the current outline when a `speech_id` is stale
+- `found: false` comes with `before` / `after` (the nearest sitting dates) for a non-sitting date, or a notice naming the latest published date when the archive has yet to list the requested day. A stale `speech_id` can be recovered by browsing the current outline
 
 ---
 
 ### `auparl_search_divisions` <sub>tool</sub>
 
 - Filters: `house`, `from` / `until`, `bill` (ParlInfo ID or title words), `heading`. Newest first, up to 100 rows per page (default 25) with an exact `total` and `next_offset`
-- `member` (name, PHID, or prefixed OpenAustralia ID) adds `member_vote` to each row: `aye`, `no`, `paired`, `did_not_vote`, `not_a_member`, or null when the service history can't settle it. A name that matches several people fails as `ambiguous_member`
+- `member` (name, PHID, or prefixed OpenAustralia ID) adds `member_vote` to each row: `aye`, `no`, `paired`, `did_not_vote`, `not_a_member`, or null when the service history can't settle it. Add `vote: ["aye", "no"]` for the member’s recorded votes or include `"paired"` for pairings. A name that matches several people fails as `ambiguous_member`
 - Rows carry the reported counts and `party_tallies`; pass a row's `id` as `division_id` to `auparl_get_division` for the named voters
 
 ---
@@ -72,8 +78,8 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 
 ### `auparl_search_members` <sub>tool</sub>
 
-- Search by `name` (complete words in any order, including preferred names), `house`, `party`, `state`, `electorate`, `parliament`, or `sitting_now`. With a dated service filter, party membership must overlap the selected service. Cards display the latest party. Labor, Liberal, Greens and Nationals resolve to their modern parties. The parties reference lists supported aliases. A Country Liberal Party query returns `ambiguous_party` because federal party-room records cannot establish CLP membership.
-- `office` matches complete words within one ministerial or shadow appointment. Add `office_date` to find who held it on a Canberra calendar date. For example, `{"office":"Foreign Affairs","office_date":"2015-06-01"}` returns the officeholders with their matching appointment records. Pages contain up to 100 members (default 25) with an exact `total` and `next_offset`.
+- Search by `name` (complete words in any order, including preferred names), `house`, `party`, `state`, `electorate`, `parliament`, or `sitting_now`. With a dated service filter, party membership must overlap the selected service. Cards display the latest party. Labor, Liberal, Greens and Nationals resolve to their modern parties. The reference topics list accepted parties, states, electorates and parliaments. Dotted state abbreviations and electorate punctuation variants are accepted. A Country Liberal Party query returns `ambiguous_party` because federal party-room records cannot establish CLP membership.
+- `office` accepts a published appointment title, such as `Minister for Foreign Affairs`, or complete words from the role and portfolio. Add `office_date` to find who held it on a Canberra calendar date. For example, `{"office":"Foreign Affairs","office_date":"2015-06-01"}` returns the officeholders with their matching appointment records. Pages contain up to 100 members (default 25) with an exact `total` and `next_offset`.
 - Rows carry the `phid` and `person_id` that `auparl_get_member` takes, as do the `speaker` and `member` filters of the two search tools
 
 ---
@@ -111,7 +117,13 @@ Agent-friendly output:
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http australia-parliament-mcp-server https://australia-parliament.caseyjhand.com/mcp
+```
+
+Or run it locally:
 
 ```sh
 claude mcp add australia-parliament-mcp-server -- npx -y @cyanheads/australia-parliament-mcp-server
@@ -146,9 +158,15 @@ The two search tools need the [Hansard mirror](#hansard-mirror). For Docker or a
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
 | `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
-| `MCP_USAGE_REPORTING` | Set `true` to send the server's author a tool-call summary, daily and at shutdown. | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for every server setting and the common framework overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 
@@ -202,6 +220,8 @@ npx -y @cyanheads/australia-parliament-mcp-server mirror verify
 ```
 
 Then give the server the same two variables: an `env` entry in the client config, `-e` flags on `claude mcp add`, or the Claude Code plugin's settings. Codex forwards them from the shell it starts in. An HTTP server refreshes the mirror daily at 03:15 UTC; under stdio, run `mirror refresh` yourself. A failed refresh keeps the last good copy, and `auparl_list_reference` with `topic: "coverage"` shows the latest available and loaded dates and any failed days.
+
+On startup, a mirror-enabled server indexes the locally stored words for quoted searches. An interrupted build resumes at the next startup. Allow about 550 MiB of additional space for an existing mirror through November 2026. Searches remain available while it builds.
 
 For Docker, mount a persistent volume the container's `bun` user can write, and use the same volume and path for the import and the server:
 

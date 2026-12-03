@@ -1,4 +1,6 @@
 /** Tool contracts against real archive parsing, selectors and member resolution. */
+
+import assert from 'node:assert/strict';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
@@ -310,6 +312,8 @@ describe('auparl_get_sitting', () => {
       limit: 1,
     });
     expect(compact.outline).toEqual({ ...full.outline, speeches: [] });
+    expect(compact).not.toHaveProperty('url');
+    expect(compact).not.toHaveProperty('proof');
     expect(compact).toMatchObject({
       found: true,
       totalCount: 103,
@@ -400,6 +404,101 @@ describe('auparl_get_sitting', () => {
     });
   });
 
+  it('returns only requested text and sitting provenance without an outline', async () => {
+    routes.set(
+      houseFile,
+      () => new Response(sittingXml(date, house, 100).replace('proof="0"', 'proof="1"')),
+    );
+    routes.set(originalFile, () => new Response(originalXml(date)));
+    const speechId = `${house}/${date}.1.3`;
+    const selector = { speech_id: speechId, include_text: true, limit: 1 };
+    const reply = await finish(runToolContract(getSittingTool, { ...selector, outline: 'none' }));
+    const textOnly = getSittingTool.output.parse(success(reply));
+    expect(textOnly).toMatchObject({
+      found: true,
+      outline: null,
+      url: dayUrl,
+      proof: true,
+      attribution: expect.stringContaining('Parliament of Australia Hansard'),
+      totalCount: 103,
+      next_outline_offset: null,
+      next_start: 2,
+      texts: [{ id: speechId }],
+    });
+    expect(contents(reply)).toContain(`[${dayUrl}](<${dayUrl}>)`);
+    expect(contents(reply)).not.toContain(billUrl);
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([houseFile, originalFile]);
+
+    const defaultOutline = getSittingTool.output.parse(
+      success(await finish(runToolContract(getSittingTool, selector))),
+    );
+    expect(textOnly.texts).toEqual(defaultOutline.texts);
+    const request = { house, date, outline: 'none', include_text: true } as const;
+    assert(textOnly.next_start !== null);
+    const first = getSittingTool.output.parse(
+      success(
+        await finish(
+          runToolContract(getSittingTool, { ...request, start: textOnly.next_start, limit: 101 }),
+        ),
+      ),
+    );
+    expect(first.texts).toHaveLength(100);
+    expect(first).toMatchObject({
+      outline: null,
+      next_start: 102,
+      notices: ['Text pages are limited to 100 complete speeches. Continue at next_start.'],
+    });
+    assert(first.next_start !== null);
+    const tail = success(
+      await finish(
+        runToolContract(getSittingTool, { ...request, start: first.next_start, limit: 100 }),
+      ),
+    );
+    expect(tail).toMatchObject({ texts: [expect.any(Object)], next_start: null, outline: null });
+    const past = success(await finish(runToolContract(getSittingTool, { ...request, start: 104 })));
+    expect(past).toMatchObject({ found: true, texts: [], next_start: null, outline: null });
+  });
+
+  it('keeps stale text-only positions distinguishable from absent sittings', async () => {
+    routes.set(houseFile, () => new Response(sittingXml(date).replace('proof="0"', 'proof="1"')));
+    routes.set(originalFile, () => new Response(originalXml(date)));
+    const stale = `${house}/${date}.9.99`;
+    for (const selector of [{ speech_id: stale }, { house, date, start: stale }]) {
+      const result = success(
+        await finish(
+          runToolContract(getSittingTool, { ...selector, outline: 'none', include_text: true }),
+        ),
+      );
+      expect(result).toMatchObject({
+        found: false,
+        outline: null,
+        url: dayUrl,
+        proof: true,
+        totalCount: 3,
+        texts: [],
+        next_start: null,
+        next_outline_offset: null,
+        notices: [expect.stringContaining('Use house and date with outline set to page')],
+      });
+    }
+    const missing = success(
+      await runToolContract(getSittingTool, {
+        house,
+        date: '2005-01-01',
+        outline: 'none',
+        include_text: true,
+      }),
+    );
+    expect(missing).toMatchObject({
+      found: false,
+      outline: null,
+      totalCount: null,
+      notices: ['Hansard coverage begins on 2006-02-07.'],
+    });
+    expect(missing).not.toHaveProperty('url');
+    expect(missing).not.toHaveProperty('proof');
+  });
+
   it.each([
     [
       { speech_id: '2023-09-04.1.1' },
@@ -421,6 +520,16 @@ describe('auparl_get_sitting', () => {
       { house, date, outline: 'full' as const, outline_limit: 25 },
       'invalid_outline_paging',
       'Set outline to page to use outline_offset or outline_limit.',
+    ],
+    [
+      { house, date, outline: 'none' as const, outline_limit: 25 },
+      'invalid_outline_paging',
+      'Set outline to page to use outline_offset or outline_limit.',
+    ],
+    [
+      { house, date, outline: 'none' as const, start: 'senate/2023-09-04.1.1', include_text: true },
+      'invalid_start',
+      'Enable include_text to use start or limit, and use a speech ID from this sitting or a zero-based position.',
     ],
     [
       { house, date, outline_offset: 0 },
@@ -642,6 +751,27 @@ describe('shared live sitting lookup', () => {
     );
     expect(afterLast).toMatchObject({ found: false, before: listedDate, after: null });
     expect(fetchMock.mock.calls.filter(([input]) => String(input) === listingUrl)).toHaveLength(1);
+  });
+
+  it('distinguishes dates beyond the live listing from in-range non-sitting days', async () => {
+    const future = '2023-09-07';
+    routes.set(listingUrl, () => new Response(listing));
+    routes.set(`${listingUrl}${future}.xml`, () => new Response(null, { status: 404 }));
+    const results = [
+      await finish(runToolContract(getSittingTool, { house, date: future })),
+      await finish(runToolContract(getDivisionTool, { house, date: future, number: 9 })),
+    ];
+    for (const result of results) {
+      expect(success(result)).toMatchObject({
+        found: false,
+        before: listedDate,
+        after: null,
+        notices: [expect.stringContaining(`House of Representatives: ${listedDate}`)],
+      });
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining('may not be published yet'),
+      });
+    }
   });
 
   it('preserves both tools’ recovery hints for listed missing files and malformed transcripts', async () => {

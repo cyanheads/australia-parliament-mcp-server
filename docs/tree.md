@@ -1,6 +1,6 @@
 # australia-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 11:32:21
+Generated on: 2026-12-03 07:34:33
 
 ```text
 australia-parliament-mcp-server/
@@ -170,6 +170,9 @@ australia-parliament-mcp-server/
 │   │   │   ├── open-australia.ts
 │   │   │   └── parliament-bounds.ts
 │   │   ├── mirror/
+│   │   │   ├── literal-index-worker.ts
+│   │   │   ├── literal-index.ts
+│   │   │   ├── member-activity.ts
 │   │   │   ├── mirror-page-worker.ts
 │   │   │   ├── mirror-page.ts
 │   │   │   ├── mirror-read-process.ts
@@ -177,6 +180,7 @@ australia-parliament-mcp-server/
 │   │   │   ├── mirror-service.ts
 │   │   │   ├── sitting-store.ts
 │   │   │   ├── speech-query.ts
+│   │   │   ├── speech-search-plan.ts
 │   │   │   └── sync-sittings.ts
 │   │   ├── mirror-lifecycle.ts
 │   │   ├── proceedings.ts
@@ -195,11 +199,14 @@ australia-parliament-mcp-server/
 │   │   ├── member-source-joins.test.ts
 │   │   └── member-tools.test.ts
 │   ├── mirror/
+│   │   ├── archive-coverage.test.ts
 │   │   ├── archive-setup.ts
 │   │   ├── browse-plan.test.ts
 │   │   ├── lifecycle-command.test.ts
+│   │   ├── literal-index.test.ts
 │   │   ├── mirror-lifecycle.test.ts
-│   │   └── search-contracts.test.ts
+│   │   ├── search-contracts.test.ts
+│   │   └── speech-search.test.ts
 │   ├── packaging/
 │   │   └── verify-mcpb.ts
 │   └── services/

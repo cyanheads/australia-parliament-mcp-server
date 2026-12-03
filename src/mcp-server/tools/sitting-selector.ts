@@ -2,11 +2,21 @@
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import { lookupSitting } from '../../services/hansard/hansard-service.js';
 import { normalizePositionId } from '../../services/hansard/parse-sitting.js';
-import { COVERAGE_START, DateSchema, type House } from '../../services/hansard/types.js';
+import {
+  COVERAGE_START,
+  DateSchema,
+  type House,
+  houseLabels,
+} from '../../services/hansard/types.js';
 import { getMirrorService } from '../../services/mirror/mirror-service.js';
 
 /** Notice for dates that precede the supported Hansard archive. */
 export const hansardCoverageNotice = `Hansard coverage begins on ${COVERAGE_START}.`;
+
+/** Describe the publication boundary for the selected house. */
+export function hansardLatestListedNotice(house: House, latest: string) {
+  return `Latest listed Hansard for ${houseLabels[house]}: ${latest}. Later sittings may not be published yet.`;
+}
 
 function invalidSelector() {
   return validationError(
@@ -56,10 +66,14 @@ export async function readSitting(key: { house: House; date: string }, signal: A
   const stored = await getMirrorService()?.lookup(key);
   const result = await lookupSitting(key, signal, stored);
   const notices: string[] = [];
-  if (!result.day)
+  if (!result.day) {
+    // The listing is nonempty, and the lookup rejects a listed date with a missing file.
     notices.push(
-      'The archive has no sitting in this house on that date. Use the adjacent sitting dates or auparl_list_reference.',
+      result.before && !result.after
+        ? hansardLatestListedNotice(key.house, result.before)
+        : 'The archive has no sitting in this house on that date. Use the adjacent sitting dates or auparl_list_reference.',
     );
+  }
   if (result.stale)
     notices.push(
       'The source could not refresh this sitting. The result uses the last cached copy.',

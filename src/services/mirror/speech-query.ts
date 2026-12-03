@@ -11,10 +11,34 @@ function invalidQuery(): never {
   );
 }
 
-/** Quote user text as FTS5 literals so only the supported operators are active. */
-export function compileSpeechQuery(query: string): string {
-  const clauses: string[] = [];
-  let terms: string[] = [];
+export interface SpeechClause {
+  bare: string;
+  literal: string;
+}
+
+export interface CompiledSpeechQuery {
+  clauses: SpeechClause[];
+  stem: string;
+}
+
+/** Retain literal phrase boundaries while compiling the Porter candidate query. */
+export function compileSpeechQuery(query: string): CompiledSpeechQuery {
+  const clauses: SpeechClause[] = [];
+  const stemClauses: string[] = [];
+  let stem: string[] = [];
+  let bare: string[] = [];
+  let literalTerms: string[] = [];
+  const finishClause = () => {
+    if (!stem.length) invalidQuery();
+    stemClauses.push(stem.join(' AND '));
+    clauses.push({
+      bare: bare.join(' AND '),
+      literal: literalTerms.join(' AND '),
+    });
+    stem = [];
+    bare = [];
+    literalTerms = [];
+  };
   let remaining = query.trim();
   while (remaining) {
     const phrase = /^"([^"]+)"(?=\s|$)/u.exec(remaining);
@@ -24,24 +48,24 @@ export function compileSpeechQuery(query: string): string {
     const literal = token[0];
     remaining = remaining.slice(literal.length).trimStart();
     if (literal === 'OR') {
-      if (!terms.length) invalidQuery();
-      clauses.push(terms.join(' AND '));
-      terms = [];
+      finishClause();
     } else if (phrase) {
       const text = phrase[1];
       if (!text || !/[\p{L}\p{N}]/u.test(text) || text.includes('*')) invalidQuery();
-      terms.push(`"${text}"`);
+      stem.push(`"${text}"`);
+      literalTerms.push(`"${text}"`);
     } else {
       const prefix = literal.endsWith('*');
       const text = prefix ? literal.slice(0, -1) : literal;
       if (!/[\p{L}\p{N}]/u.test(text) || (prefix && !/^[\p{L}\p{N}\p{M}]+$/u.test(text)))
         invalidQuery();
-      terms.push(`"${text}"${prefix ? '*' : ''}`);
+      const expression = `"${text}"${prefix ? '*' : ''}`;
+      stem.push(expression);
+      bare.push(expression);
     }
   }
-  if (!terms.length) invalidQuery();
-  clauses.push(terms.join(' AND '));
-  return clauses.join(' OR ');
+  finishClause();
+  return { stem: stemClauses.join(' OR '), clauses };
 }
 
 /** Select a contiguous source slice around the first highlighted body occurrence. */

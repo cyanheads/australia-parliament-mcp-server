@@ -30,7 +30,7 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
     ),
     heading: optionalField(z.string().trim()).describe('Words in the debate headings.'),
     query: optionalField(z.string().trim()).describe(
-      'Full-text words, quoted phrases, uppercase OR or a trailing * for a prefix. Omit to browse.',
+      'Stemmed words, literal quoted words or phrases, uppercase OR, or a trailing * for a prefix. Omit to browse.',
     ),
     speaker: optionalField(z.string().trim()).describe(
       'Speaker name, PHID or prefixed OpenAustralia ID.',
@@ -90,7 +90,8 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
       thrownBy: 'service',
       retryable: true,
       when: 'The Hansard search exceeds its execution deadline.',
-      recovery: 'Try a narrower date range or retry after current reads finish.',
+      recovery:
+        'For date-bounded research, narrow the date window or add the house. Try a more selective text query for searches across the archive.',
     },
     {
       reason: 'mirror_disabled',

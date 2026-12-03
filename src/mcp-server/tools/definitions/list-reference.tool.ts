@@ -9,7 +9,7 @@ import {
 } from '../../../services/members/member-types.js';
 import { getMembersService } from '../../../services/members/members-service.js';
 import { getMirrorService } from '../../../services/mirror/mirror-service.js';
-import { hansardCoverageNotice } from '../sitting-selector.js';
+import { hansardCoverageNotice, hansardLatestListedNotice } from '../sitting-selector.js';
 import {
   annotations,
   creditSchema,
@@ -34,8 +34,15 @@ const vocabulary = {
     { value: 'interjection', meaning: 'An interjection. Request explicitly in speech search.' },
   ],
   search_syntax: [
-    { value: 'climate policy', meaning: 'Both words must match.' },
-    { value: '"climate change"', meaning: 'Match adjacent words in that order.' },
+    {
+      value: 'climate policy',
+      meaning: 'Both words must match. Unquoted words match related forms through stemming.',
+    },
+    {
+      value: '"climate change"',
+      meaning:
+        'Match these unstemmed words adjacent and in order within one field. Case and diacritics are ignored.',
+    },
     {
       value: 'budget OR treasury',
       meaning: 'Match either clause. Implicit AND binds more tightly.',
@@ -229,9 +236,13 @@ export const listReferenceTool = tool('auparl_list_reference', {
           recovery: { hint: `Supply ${missing} for topic sitting_days.` },
         });
       }
-      const beforeCoverage = `${String(input.year).padStart(4, '0')}-12-31` < COVERAGE_START;
+      const yearEnd = `${String(input.year).padStart(4, '0')}-12-31`;
+      const beforeCoverage = yearEnd < COVERAGE_START;
       const listing = beforeCoverage ? [] : await cachedSittingListing(input.house, ctx.signal);
       if (beforeCoverage) base.notices.push(hansardCoverageNotice);
+      const latest = listing.at(-1)?.date;
+      if (latest && yearEnd > latest)
+        base.notices.push(hansardLatestListedNotice(input.house, latest));
       const dates = listing
         .map((day) => day.date)
         .filter((date) => Number(date.slice(0, 4)) === input.year);

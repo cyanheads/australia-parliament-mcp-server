@@ -137,6 +137,8 @@ describe('parliament mirror tool contracts', () => {
         assertError(busy, JsonRpcErrorCode.ServiceUnavailable, 'mirror_busy');
         expect(busy.structuredContent).toMatchObject({ error: { data: { retryable: true } } });
       }
+      const member = await runToolContract(getMemberTool, { ids: ['A1'] });
+      assertError(member, JsonRpcErrorCode.ServiceUnavailable, 'mirror_busy');
       expect(start).toHaveBeenCalledTimes(2);
     } finally {
       cancel.abort();
@@ -427,6 +429,125 @@ describe('parliament mirror tool contracts', () => {
       ],
     });
   });
+
+  it('uses one read slot for a member batch and preserves each requested position', async () => {
+    await archive.mirror.runSync({ mode: 'init' });
+    const reads = vi.mocked(spawn);
+    reads.mockClear();
+    const response = await runToolContract(getMemberTool, {
+      ids: ['A1', 'ZZZZ', 'member/20002', 'A1'],
+    });
+    roundTrip(response);
+    expect(response.structuredContent).toMatchObject({
+      results: [
+        { id: 'A1', activity: { speech_count: 2, division_count: 1 } },
+        { id: 'ZZZZ', found: false },
+        { id: 'member/20002', activity: { speech_count: 2, division_count: 1 } },
+        { id: 'A1', activity: { speech_count: 2, division_count: 1 } },
+      ],
+    });
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('filters recorded votes before counting and paging', async () => {
+    await archive.mirror.runSync({ mode: 'init' });
+    const filter = {
+      member: 'A1',
+      vote: ['aye' as const, 'paired' as const],
+      house: 'representatives',
+      bill: 'r1234',
+    };
+    for (const [offset, day, side, next] of [
+      [0, lateHouse, 'paired', 1],
+      [1, earlyHouse, 'aye', null],
+    ] as const) {
+      const response = await runToolContract(searchDivisionsTool, { ...filter, offset, limit: 1 });
+      roundTrip(response);
+      expect(response.structuredContent).toMatchObject({
+        total: 2,
+        next_offset: next,
+        rows: [{ date: day, member_vote: side }],
+      });
+    }
+    const term = await runToolContract(searchDivisionsTool, { ...filter, member: 'member/20001' });
+    roundTrip(term);
+    expect(term.structuredContent).toMatchObject({ total: 1, rows: [{ member_vote: 'aye' }] });
+    const past = await runToolContract(searchDivisionsTool, { ...filter, offset: 2, limit: 101 });
+    roundTrip(past);
+    expect(past.structuredContent).toMatchObject({ total: 2, rows: [], next_offset: null });
+    expect(contentText(past)).toContain('Offset 2');
+    const empty = await runToolContract(searchDivisionsTool, { ...filter, vote: ['no'] });
+    roundTrip(empty);
+    expect(empty.structuredContent).toMatchObject({ total: 0, rows: [], next_offset: null });
+    // The fixture records the same senator as a no voter and a pair in this division.
+    for (const vote of ['no', 'paired'] as const) {
+      const conflict = await runToolContract(searchDivisionsTool, {
+        member: 'lord/30001',
+        vote: [vote],
+        house: 'representatives',
+        from: earlyHouse,
+        until: earlyHouse,
+      });
+      roundTrip(conflict);
+      expect(conflict.structuredContent).toMatchObject(
+        vote === 'no' ? { total: 1, rows: [{ member_vote: 'no' }] } : { total: 0, rows: [] },
+      );
+    }
+    assertError(
+      await runToolContract(searchDivisionsTool, { vote: ['aye'] }),
+      JsonRpcErrorCode.ValidationError,
+      'vote_requires_member',
+    );
+    assertError(
+      await runToolContract(searchDivisionsTool, { member: 'A1', vote: [] }),
+      JsonRpcErrorCode.InvalidParams,
+    );
+    expect(
+      searchDivisionsTool.input.safeParse({ member: 'A1', vote: ['did_not_vote'] }).success,
+    ).toBe(false);
+    for (const vote of ['', '   ']) {
+      expect(searchDivisionsTool.input.safeParse({ member: 'A1', vote }).success).toBe(false);
+    }
+  });
+
+  it.each(['cancel', 'timeout'] as const)(
+    'releases the member read slot after %s',
+    async (mode) => {
+      await archive.mirror.runSync({ mode: 'init' });
+      const input = { ids: ['A1'] };
+      roundTrip(await runToolContract(getMemberTool, input));
+      const stalled = stalledRead();
+      const spawned = Promise.withResolvers<void>();
+      vi.mocked(spawn).mockImplementationOnce(() => {
+        spawned.resolve();
+        return stalled.child;
+      });
+      const controller = new AbortController();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const pending = runToolContract(getMemberTool, input, {
+          context: { signal: controller.signal },
+        });
+        await Promise.race([
+          spawned.promise,
+          pending.then(() => {
+            throw new Error('Activity returned before a worker started');
+          }),
+        ]);
+        if (mode === 'cancel') {
+          controller.abort();
+          assertError(await pending, JsonRpcErrorCode.RequestCancelled);
+        } else {
+          await vi.runAllTimersAsync();
+          assertError(await pending, JsonRpcErrorCode.Timeout, 'mirror_timeout');
+        }
+        expect(stalled.kill).toHaveBeenCalledWith('SIGKILL');
+      } finally {
+        vi.useRealTimers();
+      }
+      roundTrip(await runToolContract(getMemberTool, input));
+    },
+  );
 
   it('renders cold, invalid, ambiguous and upstream errors with stable reasons and recovery', async () => {
     for (const [tool, input] of [

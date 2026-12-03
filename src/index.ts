@@ -11,7 +11,12 @@ import { searchMembersTool } from './mcp-server/tools/definitions/search-members
 import { searchSpeechesTool } from './mcp-server/tools/definitions/search-speeches.tool.js';
 import { initMembersService } from './services/members/members-service.js';
 import { initMirrorService } from './services/mirror/mirror-service.js';
-import { mirrorPath, runMirrorCommand, scheduleMirror } from './services/mirror-lifecycle.js';
+import {
+  mirrorPath,
+  runMirrorCommand,
+  scheduleMirror,
+  startLiteralIndex,
+} from './services/mirror-lifecycle.js';
 
 const path = mirrorPath();
 initMembersService(path ? join(dirname(path), 'auparl-members.json') : undefined);
@@ -26,6 +31,7 @@ if (command === 'mirror') {
     hint: 'Set AUPARL_MIRROR_ENABLED=true and AUPARL_MIRROR_PATH, then run mirror init.',
   };
   let stopRefresh: (() => Promise<void>) | undefined;
+  let stopIndex: (() => Promise<void>) | undefined;
   await createApp({
     name: 'australia-parliament-mcp-server',
     title: 'australia-parliament-mcp-server',
@@ -46,9 +52,10 @@ if (command === 'mirror') {
     async setup(core) {
       if (mirror && core.config.mcpTransportType === 'http')
         stopRefresh = await scheduleMirror(mirror);
+      if (path) stopIndex = startLiteralIndex(path);
     },
     async teardown() {
-      await stopRefresh?.();
+      await Promise.all([stopRefresh?.(), stopIndex?.()]);
       await mirror?.close();
     },
   });

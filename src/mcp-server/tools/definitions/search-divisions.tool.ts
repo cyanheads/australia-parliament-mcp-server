@@ -32,6 +32,13 @@ export const searchDivisionsTool = tool('auparl_search_divisions', {
     member: optionalField(z.string().trim()).describe(
       'Member name, PHID or prefixed OpenAustralia ID for a vote status per division.',
     ),
+    vote: z
+      .array(z.enum(['aye', 'no', 'paired']).describe('Recorded vote side.'))
+      .min(1)
+      .optional()
+      .describe(
+        'Return only divisions recording the selected member on any of these sides. A seat-term ID restricts the vote to that term.',
+      ),
     ...pageFields,
   }),
   output: z.object({
@@ -42,6 +49,12 @@ export const searchDivisionsTool = tool('auparl_search_divisions', {
     attribution: creditSchema,
   }),
   errors: [
+    {
+      reason: 'vote_requires_member',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A vote filter is supplied without a member.',
+      recovery: 'Add a member name, PHID, person ID or seat-term ID, or omit vote.',
+    },
     {
       reason: 'mirror_busy',
       code: JsonRpcErrorCode.ServiceUnavailable,
@@ -105,6 +118,7 @@ export const searchDivisionsTool = tool('auparl_search_divisions', {
   ],
   async handler(input, ctx) {
     dateRange(input.from, input.until);
+    if (input.vote && !input.member) throw ctx.fail('vote_requires_member');
 
     const mirror = getMirrorService();
     if (!mirror) throw ctx.fail('mirror_disabled');

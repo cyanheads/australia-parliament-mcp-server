@@ -23,6 +23,43 @@ export function mirrorPath() {
   return resolve(path);
 }
 
+/** Build missing exact-word postings in a child process and reap it at shutdown. */
+export function startLiteralIndex(path: string) {
+  const source = import.meta.url.endsWith('.ts');
+  const entry = fileURLToPath(
+    new URL(
+      source ? './mirror/literal-index-worker.ts' : './mirror/literal-index-worker.js',
+      import.meta.url,
+    ),
+  );
+  const child = spawn(source && !process.versions.bun ? 'bun' : process.execPath, [entry, path], {
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    timeout: 2 * 60 * 60 * 1000,
+  });
+  let stopping = false;
+  const completion = new Promise<void>((resolve) => {
+    let failure: Error | undefined;
+    child.once('error', (error) => {
+      failure = error;
+    });
+    child.once('close', (code, signal) => {
+      if (!stopping && (failure || code !== 0)) {
+        logger.error(
+          'Exact-word index preparation stopped. Quoted searches use the local fallback until the next startup resumes indexing.',
+          failure ?? new Error(`Index worker exited with ${code ?? signal}`),
+          requestContextService.createRequestContext({ operation: 'literal-index' }),
+        );
+      }
+      resolve();
+    });
+  });
+  return () => {
+    stopping = true;
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    return completion;
+  };
+}
+
 /** Run a resumable import, refresh, or integrity check in a separate process. */
 export async function runMirrorCommand(mirror: MirrorService | undefined, args: string[]) {
   const [operation] = args;

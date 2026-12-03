@@ -49,7 +49,7 @@ const outlineSchema = z.object({
 });
 export const getSittingTool = tool('auparl_get_sitting', {
   description:
-    'Read the headings, bill tags and divisions for a House or Senate sitting since February 2006. Supply house and date, or a house-qualified speech ID. Choose outline page or full to include speech summaries. Add include_text to read complete speeches around a position. Proof Hansard and positional IDs can change after a reparse.',
+    'Read a House or Senate sitting since February 2006. Supply house and date, or a house-qualified speech ID. Choose outline page or full to include speech summaries, or none to omit the outline. Add include_text to read complete speeches around a position. Proof Hansard and positional IDs can change after a reparse.',
   annotations,
   input: z.object({
     house: optionalField(HouseSchema).describe('House for a date lookup. Omit with speech_id.'),
@@ -58,10 +58,10 @@ export const getSittingTool = tool('auparl_get_sitting', {
       'House-qualified speech ID from auparl_search_speeches or a full OpenAustralia speech ID. Omit house and date.',
     ),
     outline: z
-      .enum(['headings', 'page', 'full'])
+      .enum(['headings', 'page', 'full', 'none'])
       .default('headings')
       .describe(
-        'Include no speech summaries (headings), a page of summaries, or all summaries (full). Every mode includes headings, bills and divisions.',
+        'Return headings, bills and divisions alone (headings), with a page of speech summaries (page), or with all summaries (full). Use none to omit the outline.',
       ),
     outline_offset: z
       .number()
@@ -80,7 +80,7 @@ export const getSittingTool = tool('auparl_get_sitting', {
     include_text: z
       .boolean()
       .default(false)
-      .describe('Include a page of complete speeches alongside the requested outline.'),
+      .describe('Include a page of complete speeches, independently of outline mode.'),
     start: z
       .union([
         z.number().int().nonnegative().describe('Zero-based speech position in the sitting.'),
@@ -111,7 +111,15 @@ export const getSittingTool = tool('auparl_get_sitting', {
     date: SittingDaySchema.shape.date,
     outline: outlineSchema
       .nullable()
-      .describe('Requested sitting outline, including when a requested speech ID is stale.'),
+      .describe('Requested sitting outline, or null when omitted or the sitting is unavailable.'),
+    url: SittingDaySchema.shape.url
+      .optional()
+      .describe('Hansard day URL when the sitting is available and the outline is omitted.'),
+    proof: SittingDaySchema.shape.proof
+      .optional()
+      .describe(
+        'Proof-edition flag, or null if unknown, when the sitting is available without an outline.',
+      ),
     texts: z
       .array(
         z
@@ -219,38 +227,41 @@ export const getSittingTool = tool('auparl_get_sitting', {
         next_outline_offset: null,
         totalCount: null,
       };
-    const members = await getMembersService().snapshot(ctx.signal);
-    notices.push(...members.notices);
     const totalCount = day.speeches.length;
-    const outlineOffset = input.outline_offset ?? 0;
-    const outlineLimit = input.outline_limit ?? 25;
-    const outlineEnd = outlineOffset + Math.min(outlineLimit, 100);
-    let speechRows: typeof day.speeches = [];
+    const provenance = input.outline === 'none' ? { url: day.url, proof: day.proof } : {};
+    let outline: z.infer<typeof outlineSchema> | null = null;
     let nextOutlineOffset: number | null = null;
-    if (input.outline === 'full') speechRows = day.speeches;
-    if (input.outline === 'page') {
-      speechRows = day.speeches.slice(outlineOffset, outlineEnd);
-      if (outlineEnd < totalCount) nextOutlineOffset = outlineEnd;
-      if (outlineLimit > 100)
-        notices.push(
-          nextOutlineOffset === null
-            ? 'Outline pages are limited to 100 speech summaries.'
-            : 'Outline pages are limited to 100 speech summaries. Continue at next_outline_offset.',
-        );
-      if (outlineOffset > 0 && outlineOffset >= totalCount)
-        notices.push(
-          `Outline offset ${outlineOffset} is at or past the end of the sitting (${totalCount} speeches).`,
-        );
+    if (input.outline !== 'none') {
+      const members = await getMembersService().snapshot(ctx.signal);
+      notices.push(...members.notices);
+      let speechRows = input.outline === 'full' ? day.speeches : [];
+      if (input.outline === 'page') {
+        const outlineOffset = input.outline_offset ?? 0;
+        const outlineLimit = input.outline_limit ?? 25;
+        const outlineEnd = outlineOffset + Math.min(outlineLimit, 100);
+        speechRows = day.speeches.slice(outlineOffset, outlineEnd);
+        if (outlineEnd < totalCount) nextOutlineOffset = outlineEnd;
+        if (outlineLimit > 100)
+          notices.push(
+            nextOutlineOffset === null
+              ? 'Outline pages are limited to 100 speech summaries.'
+              : 'Outline pages are limited to 100 speech summaries. Continue at next_outline_offset.',
+          );
+        if (outlineOffset > 0 && outlineOffset >= totalCount)
+          notices.push(
+            `Outline offset ${outlineOffset} is at or past the end of the sitting (${totalCount} speeches).`,
+          );
+      }
+      const groups = Map.groupBy(day.headings, (h) => h.venue);
+      outline = {
+        proof: day.proof,
+        url: day.url,
+        bills: day.bills,
+        headings: [...groups].map(([venue, headings]) => ({ venue, headings })),
+        speeches: speechRows.map((s) => speechSummary(day, s, members)),
+        divisions: day.divisions.map((d) => divisionSummary(day, d, members)),
+      };
     }
-    const groups = Map.groupBy(day.headings, (h) => h.venue);
-    const outline = {
-      proof: day.proof,
-      url: day.url,
-      bills: day.bills,
-      headings: [...groups].map(([venue, headings]) => ({ venue, headings })),
-      speeches: speechRows.map((s) => speechSummary(day, s, members)),
-      divisions: day.divisions.map((d) => divisionSummary(day, d, members)),
-    };
     const selected = id === null ? 0 : day.speeches.findIndex((s) => s.id === id);
     const start =
       typeof input.start === 'number'
@@ -268,6 +279,7 @@ export const getSittingTool = tool('auparl_get_sitting', {
         ...base,
         found: false,
         outline,
+        ...provenance,
         texts: [],
         next_start: null,
         next_outline_offset: nextOutlineOffset,
@@ -290,6 +302,7 @@ export const getSittingTool = tool('auparl_get_sitting', {
       ...base,
       found: true,
       outline,
+      ...provenance,
       texts,
       totalCount,
       next_start: nextStart,
