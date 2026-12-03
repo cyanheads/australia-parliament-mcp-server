@@ -1,6 +1,6 @@
 {
   "name": "australia-parliament-mcp-server",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Read and search Australian federal Hansard and recorded votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
