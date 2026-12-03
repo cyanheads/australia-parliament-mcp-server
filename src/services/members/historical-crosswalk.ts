@@ -133,3 +133,31 @@ export const historicalPhids: ReadonlyMap<string, string> = new Map([
   ['person/10699', 'KEI'],
   ['person/10701', '009DB'],
 ]);
+
+/** Verified links for people whose published PHID has no Handbook individual. */
+export const invalidSourcePhids: ReadonlyMap<string, string> = new Map([
+  ['person/10019', 'JMI'],
+  ['person/10174', 'JUI'],
+  ['person/10182', 'KCT'],
+  ['person/10295', 'KOM'],
+  ['person/10307', '00ATA'],
+  ['person/10375', 'KQD'],
+  ['person/10424', 'L8O'],
+  ['person/10427', 'KOH'],
+  ['person/10430', 'KTA'],
+  ['person/10438', 'KTJ'],
+  ['person/10451', 'JUS'],
+  ['person/10462', 'KUU'],
+  ['person/10520', 'K1M'],
+  ['person/10538', '4E4'],
+  ['person/10546', 'K2U'],
+  ['person/10566', 'K5H'],
+  ['person/10589', '5E4'],
+  ['person/10616', '3E4'],
+  ['person/10620', '6E4'],
+  ['person/10650', '7E4'],
+  ['person/10652', 'KA8'],
+  ['person/10680', 'KBS'],
+  ['person/10682', '0U4'],
+  ['person/10684', '8E4'],
+]);

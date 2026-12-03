@@ -8,6 +8,7 @@ import { getMemberTool } from '@/mcp-server/tools/definitions/get-member.tool.js
 import { searchMembersTool } from '@/mcp-server/tools/definitions/search-members.tool.js';
 import { handbookEntities, normalizeHandbook } from '@/services/members/handbook.js';
 import { MemberSnapshot } from '@/services/members/member-snapshot.js';
+import { memberNormalizationRevision } from '@/services/members/member-types.js';
 import { initMembersService } from '@/services/members/members-service.js';
 import { parseOpenAustralia } from '@/services/members/open-australia.js';
 
@@ -19,8 +20,10 @@ const people = [
   [10698, 'John Dawkins', 'member/136'],
   [11064, 'Chris Gatenby', 'lord/100973'],
   [11065, 'Vanessa Bleyer', 'lord/100974'],
+  [10650, 'Amanda Vanstone', 'lord/100228'],
 ] as const;
-const published = 'person count,aph id\n301,\n303,\n74,\n698,5A5\n1064,324140\n1065,25813\n';
+const published =
+  'person count,aph id\n301,\n303,\n74,\n698,5A5\n1064,324140\n1065,25813\n650,70000\n';
 
 function term(id: string, house: string, division: string, from: string, until: string) {
   return `<member id="${prefix}${id}" house="${house}" division="${division}" firstname="" lastname="" fromdate="${from}" todate="${until}" party="" fromwhy="" towhy=""/>`;
@@ -30,7 +33,7 @@ function openAustralia(csv = published) {
   return parseOpenAustralia({
     people: `<people>${people.map(([id, name, office]) => `<person id="${prefix}person/${id}" latestname="${name}"><office id="${prefix}${office}"/></person>`).join('')}</people>`,
     representatives: `<members>${term('member/251', 'representatives', 'Wentworth', '1987-07-11', '1995-02-28')}${term('member/63', 'representatives', 'Hunter', '1980-10-18', '1984-12-01')}${term('member/136', 'representatives', 'Fremantle', '1977-12-10', '1994-02-04')}</members>`,
-    senators: `<members>${term('lord/100104', 'senate', 'Qld', '1998-11-18', '1999-09-23')}${term('lord/100973', 'senate', 'Tas', '2026-08-10', '9999-12-31')}${term('lord/100974', 'senate', 'Tas', '2026-08-20', '9999-12-31')}</members>`,
+    senators: `<members>${term('lord/100104', 'senate', 'Qld', '1998-11-18', '1999-09-23')}${term('lord/100973', 'senate', 'Tas', '2026-08-10', '9999-12-31')}${term('lord/100974', 'senate', 'Tas', '2026-08-20', '9999-12-31')}${term('lord/100228', 'senate', 'SA', '1984-12-01', '2007-04-26')}</members>`,
     csv,
   });
 }
@@ -53,6 +56,7 @@ function memberData(raw: object[], source = openAustralia()) {
       source,
     ),
     version: 1 as const,
+    normalization_revision: memberNormalizationRevision,
     fetched_at: '2026-12-02T11:00:00Z',
     refresh_day: '2099-01-01',
     upstream_refresh: [],
@@ -71,6 +75,32 @@ const senator = (PHID: string, DisplayName: string, DateStart: string) => ({
 });
 
 describe('member source joins', () => {
+  it('joins a verified invalid or missing source PHID without guessing from names', () => {
+    const records = [
+      { PHID: '7E4', DisplayName: 'Amanda Vanstone', InCurrentParliament: 'False' },
+      { PHID: 'LOOKALIKE', DisplayName: 'Amanda Vanstone', InCurrentParliament: 'False' },
+    ];
+    const identity = { phid: '7E4', person_id: 'person/10650' };
+    for (const bad of ['70000', '']) {
+      const snapshot = new MemberSnapshot(
+        memberData(records, openAustralia(published.replace('650,70000', `650,${bad}`))),
+      );
+      for (const id of ['7E4', 'person/10650', 'lord/100228']) {
+        expect(snapshot.history(id)).toMatchObject(identity);
+      }
+      expect(snapshot.identityForTerm('lord/100228')).toMatchObject(identity);
+      expect(snapshot.search({ name: 'Amanda Vanstone' })).toHaveLength(2);
+      expect(snapshot.history('LOOKALIKE')?.person_id).toBeNull();
+    }
+    const trusted = new MemberSnapshot(
+      memberData([
+        ...records,
+        { PHID: '70000', DisplayName: 'Current Source Record', InCurrentParliament: 'False' },
+      ]),
+    );
+    expect(trusted.history('person/10650')?.phid).toBe('70000');
+    expect(new MemberSnapshot(memberData([])).history('person/10650')?.phid).toBe('70000');
+  });
   it('preserves an exact upstream link, its term, and an unlinked source identity', () => {
     const source = openAustralia();
     expect(source.get('person/11064')).toMatchObject({
@@ -175,6 +205,7 @@ describe('member source joins', () => {
         JSON.stringify(
           memberData([
             { PHID: '9H4', DisplayName: 'John Hewson', InCurrentParliament: 'False' },
+            { PHID: '7E4', DisplayName: 'Amanda Vanstone', InCurrentParliament: 'False' },
             senator('25813', 'Vanessa Bleyer', '2026-08-20'),
             senator('324140', 'Chris Gatenby', '2026-08-13'),
           ]),
@@ -190,6 +221,8 @@ describe('member source joins', () => {
           sitting_now: true,
         }),
         await runToolContract(getMemberTool, { ids: ['9H4', 'person/10301', 'member/251'] }),
+        await runToolContract(searchMembersTool, { name: 'Amanda Vanstone', offset: 1 }),
+        await runToolContract(getMemberTool, { ids: ['7E4', 'person/10650', 'lord/100228'] }),
       ] as const;
       expect(calls[0].structuredContent).toMatchObject({
         total: 1,
@@ -209,6 +242,14 @@ describe('member source joins', () => {
           id,
           found: true,
           member: { phid: '9H4', person_id: 'person/10301' },
+        })),
+      });
+      expect(calls[4].structuredContent).toMatchObject({ total: 1, rows: [], next_offset: null });
+      expect(calls[5].structuredContent).toMatchObject({
+        results: ['7E4', 'person/10650', 'lord/100228'].map((id) => ({
+          id,
+          found: true,
+          member: { phid: '7E4', person_id: 'person/10650', seat_terms: [{ id: 'lord/100228' }] },
         })),
       });
       for (const { content, structuredContent } of calls) {

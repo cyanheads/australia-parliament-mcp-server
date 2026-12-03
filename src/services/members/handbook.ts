@@ -1,5 +1,6 @@
 /** @fileoverview Handbook source schemas and normalized parliamentary service. */
 import { z } from 'zod';
+import { invalidSourcePhids } from './historical-crosswalk.js';
 import type { MemberData, MemberHistory, SeatTerm } from './member-types.js';
 import type { parseOpenAustralia } from './open-australia.js';
 import { parliamentBounds } from './parliament-bounds.js';
@@ -298,12 +299,19 @@ export function normalizeHandbook(
   };
   const ministries = indexRoles(raw.ministryrecords);
   const shadow = indexRoles(raw.shadowministryrecords);
+  const handbookPhids = new Set(raw.individuals.map(({ PHID }) => fold(PHID)));
   const byPhid = new Map<string, string>();
   for (const [id, person] of people) {
     if (!person.phid) continue;
     const key = fold(person.phid);
     if (byPhid.has(key)) throw new Error('Duplicate PHID in OpenAustralia crosswalk');
     byPhid.set(key, id);
+  }
+  for (const [id, replacement] of invalidSourcePhids) {
+    const person = people.get(id);
+    if (!person || handbookPhids.has(fold(person.phid))) continue;
+    const key = fold(replacement);
+    if (handbookPhids.has(key) && !byPhid.has(key)) byPhid.set(key, id);
   }
   const partiesById = new Map(references.parties.map((entry) => [entry.id, entry]));
   const stateNames = new Map(

@@ -178,9 +178,13 @@ export const memberReferencesSchema = z.object({
     .describe('Federal parliaments represented, by number.'),
 });
 
+/** Increment when normalization changes without changing the stored shape. */
+export const memberNormalizationRevision = 1;
+
 /** Serializable normalized cache shared by the live server and mirror. */
 export const memberDataSchema = z.object({
   version: z.literal(1),
+  normalization_revision: z.number().int().positive().optional(),
   fetched_at: z.iso.datetime().describe('Local snapshot retrieval time.'),
   refresh_day: z.iso.date().describe('Snapshot refresh day beginning at 03:00 UTC.'),
   upstream_refresh: z.array(z.object({ entity: z.string(), refreshed_at: z.string() })),

@@ -35,6 +35,10 @@ function tokens(value: string): string[] {
   return fold(value).match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
+function electorateKey(name: string): string {
+  return name.replace(/[\p{Pd}\s'’‘ʼ]/gu, '');
+}
+
 function covers(period: { from: string | null; until: string | null }, date: string): boolean {
   return !!period.from && period.from <= date && (!period.until || period.until >= date);
 }
@@ -95,6 +99,8 @@ export class MemberSnapshot {
   readonly #members: readonly MemberHistory[];
   readonly #sourceParties: MemberData['references']['parties'];
   readonly #parties = new Map<string, Set<string>>();
+  readonly #electorates = new Set<string>();
+  readonly #electorateAliases = new Map<string, string | null>();
 
   constructor(data: MemberData, notices: string[] = []) {
     this.fetched_at = data.fetched_at;
@@ -117,6 +123,13 @@ export class MemberSnapshot {
       }),
     });
     this.upstream_refresh = freeze(data.upstream_refresh);
+    for (const { name } of this.references.electorates) {
+      const exact = fold(name);
+      if (this.#electorates.has(exact)) continue;
+      this.#electorates.add(exact);
+      const key = electorateKey(exact);
+      this.#electorateAliases.set(key, this.#electorateAliases.has(key) ? null : exact);
+    }
     this.notices = Object.freeze(notices);
     this.#members = Object.freeze(
       [...data.members].sort(
@@ -245,29 +258,63 @@ export class MemberSnapshot {
         reason: 'invalid_office',
       });
     }
-    const stateQuery = fold(input.state);
-    const state =
-      input.state === undefined
-        ? undefined
-        : this.references.states.find((entry) =>
-            [entry.name, entry.abbreviation].some((value) => fold(value) === stateQuery),
-          )?.name;
-    const stateKey = fold(state);
-    const electorate = fold(input.electorate);
+    let stateKey: string | undefined;
+    if (input.state !== undefined) {
+      const query = fold(input.state);
+      const state = this.references.states.find(
+        ({ name, abbreviation }) =>
+          fold(name) === query || fold(abbreviation) === query.replaceAll('.', ''),
+      );
+      if (!state) {
+        throw validationError(
+          'The state selector does not identify a supported state or territory.',
+          {
+            reason: 'unknown_state',
+          },
+        );
+      }
+      stateKey = fold(state.name);
+    }
+    let electorate: string | undefined;
+    let electorateAlias: string | undefined;
+    if (input.electorate !== undefined) {
+      const query = fold(input.electorate);
+      const key = electorateKey(query);
+      const canonical = this.#electorateAliases.get(key);
+      if (this.#electorates.has(query)) electorate = query;
+      else if (canonical) electorate = canonical;
+      else {
+        throw validationError('The electorate selector does not identify a supported electorate.', {
+          reason: 'unknown_electorate',
+        });
+      }
+      if (canonical) electorateAlias = key;
+    }
     const needsService =
       input.house !== undefined ||
       input.state !== undefined ||
       input.electorate !== undefined ||
       input.parliament !== undefined;
-    const matchesService = (entry: Service) =>
-      (input.house === undefined || input.house === entry.house) &&
-      (input.state === undefined || (state !== undefined && stateKey === fold(entry.state))) &&
-      (input.electorate === undefined || electorate === fold(entry.electorate)) &&
-      (input.parliament === undefined || entry.parliaments.includes(input.parliament));
+    const matchesService = (entry: Service) => {
+      const entryElectorate = fold(entry.electorate);
+      return (
+        (input.house === undefined || input.house === entry.house) &&
+        (stateKey === undefined || stateKey === fold(entry.state)) &&
+        (electorate === undefined ||
+          electorate === entryElectorate ||
+          electorateAlias === electorateKey(entryElectorate)) &&
+        (input.parliament === undefined || entry.parliaments.includes(input.parliament))
+      );
+    };
     const index = this.references.parliaments.findIndex(
       ({ number }) => number === input.parliament,
     );
     const parliament = this.references.parliaments[index];
+    if (input.parliament !== undefined && !parliament) {
+      throw validationError('The parliament selector does not identify a supported parliament.', {
+        reason: 'unknown_parliament',
+      });
+    }
     const bounds =
       parliament && parliamentBounds(parliament, this.references.parliaments[index + 1]);
     const today =
@@ -277,10 +324,15 @@ export class MemberSnapshot {
     const matchesOffice =
       office &&
       ((appointment: Appointment) => {
+        if (input.office_date && !coversAppointment(appointment, input.office_date)) return false;
         const words = tokens(`${appointment.role} ${appointment.portfolio ?? ''}`);
+        if (office.every((word) => words.includes(word))) return true;
+        if (!appointment.preposition) return false;
+        const title = tokens(
+          `${appointment.role} ${appointment.preposition} ${appointment.portfolio ?? ''}`,
+        );
         return (
-          office.every((word) => words.includes(word)) &&
-          (!input.office_date || coversAppointment(appointment, input.office_date))
+          title.length === office.length && title.every((word, index) => word === office[index])
         );
       });
     const rows: MemberSearchRow[] = [];

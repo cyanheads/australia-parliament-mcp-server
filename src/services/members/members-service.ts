@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { readSource } from '../source-http.js';
 import { endpointServiceSchema, handbookEntities, normalizeHandbook } from './handbook.js';
 import { MemberSnapshot } from './member-snapshot.js';
-import { type MemberData, memberDataSchema } from './member-types.js';
+import { type MemberData, memberDataSchema, memberNormalizationRevision } from './member-types.js';
 import { parseOpenAustralia } from './open-australia.js';
 
 const handbook = 'https://handbookapi.aph.gov.au/api/';
@@ -39,6 +39,10 @@ function collectionLimit(): never {
 function refreshDay(now: Date): string {
   // Start the refresh day at 03:00 UTC, after the observed Handbook refresh.
   return new Date(now.getTime() - 3 * 60 * 60 * 1_000).toISOString().slice(0, 10);
+}
+
+function isFresh(data: MemberData, day: string): boolean {
+  return data.normalization_revision === memberNormalizationRevision && data.refresh_day >= day;
 }
 
 async function body(url: string, signal: AbortSignal): Promise<string> {
@@ -123,6 +127,7 @@ async function loadSources(day: string, signal: AbortSignal): Promise<MemberData
   const upstream = endpointServiceSchema.parse(JSON.parse(endpoint));
   return memberDataSchema.parse({
     version: 1,
+    normalization_revision: memberNormalizationRevision,
     fetched_at: new Date().toISOString(),
     refresh_day: day,
     upstream_refresh: upstream.map((record) => ({
@@ -217,7 +222,7 @@ export class MembersService {
     try {
       await this.#readCache(signal);
       signal.throwIfAborted();
-      if (this.#cached && this.#cached.data.refresh_day >= day) return this.#cached.snapshot;
+      if (this.#cached && isFresh(this.#cached.data, day)) return this.#cached.snapshot;
       let data: MemberData;
       let snapshot: MemberSnapshot;
       try {
@@ -272,7 +277,7 @@ export class MembersService {
     signal.throwIfAborted();
     const day = refreshDay(new Date());
     const cached = this.#cached;
-    if (cached && cached.data.refresh_day >= day) return cached.snapshot;
+    if (cached && isFresh(cached.data, day)) return cached.snapshot;
     if (cached?.retryAfterMs !== undefined && performance.now() < cached.retryAfterMs)
       return cached.snapshot;
     if (!this.#refresh || this.#refresh.controller.signal.aborted) {

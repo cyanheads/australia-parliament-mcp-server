@@ -199,7 +199,7 @@ describe('member and reference tool contracts', () => {
     expect(card).not.toHaveProperty('shadow_ministries');
   });
 
-  it('resolves the Liberal alias in an existing v1 cache and reports unknown or ambiguous parties', async () => {
+  it('resolves the Liberal alias in the persisted cache and reports unknown or ambiguous parties', async () => {
     expectData(await runToolContract(searchMembersTool, { party: ' Liberal ', name: 'Ben' }), {
       rows: [{ phid: 'B2' }],
       total: 1,
@@ -299,6 +299,97 @@ describe('member and reference tool contracts', () => {
       JsonRpcErrorCode.ValidationError,
       'invalid_office',
       'Supply complete words from an appointment title or portfolio.',
+    );
+  });
+
+  it('matches published office titles without including connector words in partial matching', async () => {
+    const data = memberDataSchema.parse(
+      JSON.parse(await readFile(join(directory, 'members.json'), 'utf8')),
+    );
+    const ada = data.members.find(({ phid }) => phid === 'A1');
+    const ben = data.members.find(({ phid }) => phid === 'B2');
+    if (!ada?.ministries[0] || !ben) throw new Error('Missing fixture appointments');
+    ben.ministries = [
+      {
+        ...ada.ministries[0],
+        role: 'Parliamentary Secretary',
+        preposition: 'to the Minister for',
+      },
+    ];
+    const cachePath = join(directory, 'published-office.json');
+    await writeFile(cachePath, JSON.stringify(data));
+    initMembersService(cachePath);
+    for (const [office, phid] of [
+      ['Education Minister', 'A1'],
+      ['Minister for Education', 'A1'],
+      ['Parliamentary Secretary to the Minister for Education', 'B2'],
+    ]) {
+      expectData(await runToolContract(searchMembersTool, { office, office_date: '2023-01-01' }), {
+        rows: [{ phid }],
+        total: 1,
+        next_offset: null,
+      });
+    }
+    expectData(
+      await runToolContract(searchMembersTool, {
+        office: 'Minister for Education',
+        office_date: '2023-01-02',
+      }),
+      { rows: [], total: 0 },
+    );
+  });
+
+  it('resolves punctuation variants and reports the reference topic for unknown selectors', async () => {
+    for (const input of [
+      { state: 'N.S.W.', name: 'Ada' },
+      { electorate: 'B-ay', name: 'Ada' },
+    ]) {
+      expectData(await runToolContract(searchMembersTool, input), {
+        rows: [{ phid: 'A1' }],
+        total: 1,
+      });
+    }
+    expectData(await runToolContract(searchMembersTool, { house: 'senate', electorate: 'Bay' }), {
+      rows: [],
+      total: 0,
+    });
+    for (const [input, reason, topic, noun] of [
+      [{ state: 'Tassie' }, 'unknown_state', 'states', 'state'],
+      [{ electorate: 'Zzz' }, 'unknown_electorate', 'electorates', 'electorate'],
+      [{ parliament: 99 }, 'unknown_parliament', 'parliaments', 'parliament'],
+    ] as const) {
+      expectError(
+        await runToolContract(searchMembersTool, input),
+        JsonRpcErrorCode.ValidationError,
+        reason,
+        `Use auparl_list_reference with topic ${topic} to find a supported ${noun}.`,
+      );
+    }
+  });
+
+  it('keeps exact electorates distinct when their punctuation aliases collide', async () => {
+    const data = memberDataSchema.parse(
+      JSON.parse(await readFile(join(directory, 'members.json'), 'utf8')),
+    );
+    const bay = data.references.electorates.find(({ name }) => name === 'Bay');
+    if (!bay) throw new Error('Missing Bay reference fixture');
+    data.references.electorates.push({ ...bay, state: 'Queensland' }, { ...bay, name: 'B-ay' });
+    const cachePath = join(directory, 'shared-electorate.json');
+    await writeFile(cachePath, JSON.stringify(data));
+    initMembersService(cachePath);
+    expectData(await runToolContract(searchMembersTool, { electorate: 'Bay', name: 'Ada' }), {
+      total: 1,
+      rows: [{ electorate: 'Bay' }],
+    });
+    expectData(await runToolContract(searchMembersTool, { electorate: 'B-ay' }), {
+      total: 0,
+      rows: [],
+    });
+    expectError(
+      await runToolContract(searchMembersTool, { electorate: 'B ay' }),
+      JsonRpcErrorCode.ValidationError,
+      'unknown_electorate',
+      'Use auparl_list_reference with topic electorates to find a supported electorate.',
     );
   });
 

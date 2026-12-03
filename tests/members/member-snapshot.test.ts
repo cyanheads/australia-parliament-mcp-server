@@ -214,6 +214,42 @@ describe('member snapshot', () => {
     expect(recovered.history('B2')?.name).toBe('Ben McKay');
   });
 
+  it('refreshes a same-day legacy revision and uses it only as a stale fallback', async () => {
+    const fetch = stubFetch();
+    vi.setSystemTime(new Date('2026-12-02T04:00:00Z'));
+    const monotonic = vi.spyOn(performance, 'now').mockReturnValue(10);
+    await new MembersService(cache).snapshot(request());
+    const legacy = memberDataSchema.parse(JSON.parse(await readFile(cache, 'utf8')));
+    const ben = legacy.members.find((member) => member.phid === 'B2');
+    if (!ben) throw new Error('Missing Ben fixture');
+    ben.name = 'Legacy Ben';
+    const { normalization_revision: _revision, ...payload } = legacy;
+    await writeFile(cache, JSON.stringify(payload));
+    const url = `${handbookUrl}individuals`;
+    const individuals = routes.get(url);
+    if (!individuals) throw new Error('Missing individuals fixture');
+    routes.set(url, () => new Response(null, { status: 404 }));
+    const service = new MembersService(cache);
+    const stale = await service.snapshot(request());
+    expect(stale.notices).toEqual([expect.stringContaining('last verified snapshot')]);
+    expect(stale.history('B2')?.name).toBe('Legacy Ben');
+    fetch.mockClear();
+    expect(await service.snapshot(request())).toBe(stale);
+    expect(fetch).not.toHaveBeenCalled();
+    routes.set(url, individuals);
+    vi.setSystemTime(new Date('2026-12-02T04:01:00Z'));
+    monotonic.mockReturnValue(60_010);
+    const rebuilt = await service.snapshot(request());
+    expect(rebuilt.notices).toEqual([]);
+    expect(rebuilt.history('B2')?.name).toBe('Ben McKay');
+    expect(fetch).toHaveBeenCalled();
+    fetch.mockClear();
+    expect((await new MembersService(cache).snapshot(request())).history('B2')?.name).toBe(
+      'Ben McKay',
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('rejects an off-origin OData continuation and recovers a corrupt cache on successful retry', async () => {
     await writeFile(cache, '{');
     const individuals = routes.get(`${handbookUrl}individuals`);

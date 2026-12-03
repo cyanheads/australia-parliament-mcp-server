@@ -42,7 +42,7 @@ export const searchMembersTool = tool('auparl_search_members', {
       .describe('Federal parliament number, available in auparl_list_reference.'),
     sitting_now: z.boolean().optional().describe('Filter by current parliamentary membership.'),
     office: optionalField(z.string().trim()).describe(
-      'Complete words describing one ministerial or shadow appointment, matched against its role and portfolio.',
+      'Complete words from the role and portfolio of one ministerial or shadow appointment, or its full published title including connector words.',
     ),
     office_date: optionalField(z.string().trim()).describe(
       'Canberra date (YYYY-MM-DD) covered by the appointment. Requires office.',
@@ -70,6 +70,27 @@ export const searchMembersTool = tool('auparl_search_members', {
       thrownBy: 'service',
       when: 'Country Liberal Party affiliation cannot be isolated from federal party-room records.',
       recovery: 'Use a specific federal party listed in auparl_list_reference topic parties.',
+    },
+    {
+      reason: 'unknown_state',
+      code: JsonRpcErrorCode.ValidationError,
+      thrownBy: 'service',
+      when: 'The state selector does not identify a supported state or territory.',
+      recovery: 'Use auparl_list_reference with topic states to find a supported state.',
+    },
+    {
+      reason: 'unknown_electorate',
+      code: JsonRpcErrorCode.ValidationError,
+      thrownBy: 'service',
+      when: 'The electorate selector does not identify a supported electorate.',
+      recovery: 'Use auparl_list_reference with topic electorates to find a supported electorate.',
+    },
+    {
+      reason: 'unknown_parliament',
+      code: JsonRpcErrorCode.ValidationError,
+      thrownBy: 'service',
+      when: 'The parliament selector does not identify a supported parliament.',
+      recovery: 'Use auparl_list_reference with topic parliaments to find a supported parliament.',
     },
     {
       reason: 'invalid_office',

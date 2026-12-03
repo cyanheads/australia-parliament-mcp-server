@@ -83,6 +83,7 @@ export function createParliamentSources(): Map<string, () => Response> {
       PHID: 'A1',
       MID: 3,
       Role: 'Minister',
+      Prep: 'for',
       Entity: 'Education',
       RDateStart: '2022-05-21',
       RDateEnd: '2023-01-01',
