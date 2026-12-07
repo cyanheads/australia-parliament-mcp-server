@@ -95,11 +95,42 @@ function where(filters: Filter[]) {
   };
 }
 
-function wordFragments(field: string, input: string): Filter {
-  return [
-    `NOT EXISTS (SELECT 1 FROM json_each(?) AS word WHERE instr(${field}, word.value) = 0)`,
-    JSON.stringify(fold(input).split(/\s+/u).filter(Boolean)),
-  ];
+const tokenCharEnd = /[\p{L}\p{N}\p{M}]$/u;
+const tokenPartPattern = /[\p{L}\p{N}\p{M}]+/gu;
+const alphaNumericPattern = /[\p{L}\p{N}]/u;
+
+function compileTokenFilter(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const terms: string[] = [];
+  for (const word of trimmed.split(/\s+/u)) {
+    const star = word.indexOf('*');
+    const prefix = star !== -1;
+    if (prefix && (star !== word.length - 1 || star === 0)) return null;
+    const body = prefix ? word.slice(0, -1) : word;
+    if (prefix && !tokenCharEnd.test(body)) return null;
+    const rawParts = body.match(tokenPartPattern) ?? [];
+    if (prefix) {
+      const tail = rawParts.at(-1);
+      if (!tail || !alphaNumericPattern.test(tail)) return null;
+    }
+    const parts = rawParts.filter((part) => alphaNumericPattern.test(part));
+    if (!parts.length) {
+      if (prefix) return null;
+      continue;
+    }
+    terms.push(`"${parts.join(' ')}"${prefix ? '*' : ''}`);
+  }
+  return terms.length ? terms.join(' AND ') : null;
+}
+
+function headingFilter(
+  index: 'speeches_heading_fts' | 'divisions_heading_fts',
+  input: string,
+): Filter {
+  const match = compileTokenFilter(input);
+  if (match === null) return ['0'];
+  return [`p.rowid IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)`, match];
 }
 
 function dayFilters(input: Pick<SearchDivisionsInput, 'house' | 'from' | 'until'>): Filter[] {
@@ -110,15 +141,29 @@ function dayFilters(input: Pick<SearchDivisionsInput, 'house' | 'from' | 'until'
   ];
 }
 
-function proceedingFilters(input: SearchDivisionsInput): Filter[] {
+function proceedingFilters(
+  input: SearchDivisionsInput,
+  headingIndex: 'speeches_heading_fts' | 'divisions_heading_fts',
+): Filter[] {
   const filters = dayFilters(input);
-  if (input.heading) filters.push(wordFragments('p.heading_key', input.heading));
+  if (input.heading) filters.push(headingFilter(headingIndex, input.heading));
   if (input.bill) {
-    const bill: Filter[] = [['b.parent_id = p.id']];
-    if (isBillId(input.bill)) bill.push(['b.id = ?', fold(input.bill)]);
-    else bill.push(wordFragments('b.title', input.bill));
-    const { sql, params } = where(bill);
-    filters.push([`EXISTS (SELECT 1 FROM bills AS b ${sql})`, ...params]);
+    if (isBillId(input.bill)) {
+      filters.push([
+        'EXISTS (SELECT 1 FROM bills AS b WHERE b.parent_id = p.id AND b.id = ?)',
+        fold(input.bill),
+      ]);
+    } else {
+      const match = compileTokenFilter(input.bill);
+      filters.push(
+        match === null
+          ? ['0']
+          : [
+              'p.id IN (SELECT b.parent_id FROM bills_title_fts JOIN bills AS b ON b.rowid = bills_title_fts.rowid WHERE bills_title_fts MATCH ?)',
+              match,
+            ],
+      );
+    }
   }
   return filters;
 }
@@ -287,7 +332,7 @@ export async function searchSpeeches(
     throw validationError('Relevance ordering requires a text query.', { reason: 'invalid_query' });
   }
   const match = input.query === undefined ? undefined : compileSpeechQuery(input.query);
-  const filters = proceedingFilters(input);
+  const filters = proceedingFilters(input, 'speeches_heading_fts');
   if (input.venue) {
     filters.push(['p.venue = ?', input.venue]);
   }
@@ -390,7 +435,7 @@ export async function searchDivisions(
   const terms = new Set(member ? identities(member, members) : []);
   const listed = ({ term_id }: { term_id: string | null }) =>
     term_id !== null && terms.has(term_id.replace(/^uk\.org\.publicwhip\//u, ''));
-  const filters = proceedingFilters(input);
+  const filters = proceedingFilters(input, 'divisions_heading_fts');
   if (input.vote) {
     // The member annotation gives an aye precedence over a no, then a pairing.
     filters.push([

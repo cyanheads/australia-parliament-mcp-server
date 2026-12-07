@@ -3,7 +3,7 @@ import type { SqliteHandle } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
 import { literalIndexReady } from './literal-index.js';
 import { browseSource, type Filter } from './mirror-page.js';
-import type { CompiledSpeechQuery, SpeechClause } from './speech-query.js';
+import { type CompiledSpeechQuery, excludeMatch, type SpeechClause } from './speech-query.js';
 
 export interface SpeechTextSearch {
   dates: Filter[];
@@ -79,23 +79,21 @@ function selectiveWindow(
 
 function tokenConditions(clause: SpeechClause, rowid: string, literalIndex: SpeechIndex): Filter {
   const filters: Filter[] = [];
-  if (clause.bare) {
+  const add = (index: SpeechIndex, positive: string, excluded: string, preferList: boolean) => {
+    const query = positive ? excludeMatch(positive, excluded) : excluded;
+    if (!query) return;
+    const negate = positive ? '' : 'NOT ';
+    // Build a reusable posting set instead of doing a prefix MATCH for every candidate.
+    const useList = rowid === 'p.rowid' && (preferList || query.includes('*'));
     filters.push([
-      // Build a reusable posting set instead of doing a prefix MATCH for every candidate.
-      rowid === 'p.rowid' && clause.bare.includes('*')
-        ? `${rowid} IN (SELECT rowid FROM speeches_fts WHERE speeches_fts MATCH ?)`
-        : `EXISTS (SELECT 1 FROM speeches_fts WHERE rowid = ${rowid} AND speeches_fts MATCH ?)`,
-      clause.bare,
+      useList
+        ? `${rowid} ${negate}IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)`
+        : `${negate}EXISTS (SELECT 1 FROM ${index} WHERE rowid = ${rowid} AND ${index} MATCH ?)`,
+      query,
     ]);
-  }
-  if (clause.literal) {
-    filters.push([
-      rowid === 'p.rowid'
-        ? `${rowid} IN (SELECT rowid FROM ${literalIndex} WHERE ${literalIndex} MATCH ?)`
-        : `EXISTS (SELECT 1 FROM ${literalIndex} WHERE rowid = ${rowid} AND ${literalIndex} MATCH ?)`,
-      clause.literal,
-    ]);
-  }
+  };
+  add('speeches_fts', clause.bare, clause.bareExcluded, false);
+  add(literalIndex, clause.literal, clause.literalExcluded, true);
   return conditions(filters);
 }
 
@@ -171,11 +169,17 @@ function literalExcerpt(
 /** Count and page in the worker's current transaction, using the mirror's existing schema. */
 export function readSpeechSearch(db: SqliteHandle, search: SpeechTextSearch, offset: number) {
   const [first] = search.match.clauses;
-  const singleLiteral = search.match.clauses.length === 1 ? first?.literal : undefined;
-  const exact = search.match.clauses.some(({ literal }) => literal.length > 0);
+  const singleLiteral =
+    search.match.clauses.length === 1 && first?.literal
+      ? excludeMatch(first.literal, first.literalExcluded)
+      : undefined;
+  const exact = search.match.clauses.some(
+    ({ literal, literalExcluded }) => literal.length > 0 || literalExcluded.length > 0,
+  );
   const persisted = exact && literalIndexReady(db);
   const literalIndex: SpeechIndex = persisted ? 'speeches_literal_fts' : 'literal_fts';
-  const primaryLiteral = persisted && singleLiteral && !first?.bare ? singleLiteral : undefined;
+  const primaryLiteral =
+    persisted && singleLiteral && !first?.bare && !first?.bareExcluded ? singleLiteral : undefined;
   const index: SpeechIndex = primaryLiteral ? literalIndex : 'speeches_fts';
   const term = primaryLiteral ?? search.match.stem;
   const windowSource = browseSource('speeches', search.defaultSpeechTypes);

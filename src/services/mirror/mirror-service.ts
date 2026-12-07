@@ -117,8 +117,13 @@ function createMirrorService(path: string) {
       const integrity = await store.integrityCheck();
       const db = await mirror.raw();
       const lifecycle = await status();
-      // FTS5 checks both its own structure and its agreement with the speeches table.
-      db.exec("INSERT INTO speeches_fts(speeches_fts, rank) VALUES ('integrity-check', 1);");
+      // FTS5 checks both its own structure and its agreement with the content tables.
+      db.exec(`
+        INSERT INTO speeches_fts(speeches_fts, rank) VALUES ('integrity-check', 1);
+        INSERT INTO speeches_heading_fts(speeches_heading_fts, rank) VALUES ('integrity-check', 1);
+        INSERT INTO divisions_heading_fts(divisions_heading_fts, rank) VALUES ('integrity-check', 1);
+        INSERT INTO bills_title_fts(bills_title_fts, rank) VALUES ('integrity-check', 1);
+      `);
       if (literalIndexReady(db)) {
         db.exec(
           "INSERT INTO speeches_literal_fts(speeches_literal_fts, rank) VALUES ('integrity-check', 1);",

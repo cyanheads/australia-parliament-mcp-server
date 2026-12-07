@@ -3,9 +3,21 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { memberHistorySchema, memberIdSchema } from '../../../services/members/member-types.js';
 import { getMembersService } from '../../../services/members/members-service.js';
-import { memberStatsSchema } from '../../../services/mirror/member-activity.js';
+import {
+  type MemberActivityResult,
+  memberStatsSchema,
+} from '../../../services/mirror/member-activity.js';
 import { getMirrorService } from '../../../services/mirror/mirror-service.js';
 import { annotations, creditSchema, formatRecords, memberCredit } from '../tool-fields.js';
+
+const activityUnavailableNotice: Record<
+  Exclude<MemberActivityResult['status'], 'ready'>,
+  string
+> = {
+  initializing: 'Activity counts are unavailable during mirror initialization.',
+  busy: 'Activity counts are unavailable because the mirror is busy. Retry later for counts.',
+  timeout: 'The activity read timed out. Retry with fewer IDs for counts.',
+};
 
 export const getMemberTool = tool('auparl_get_member', {
   description:
@@ -56,22 +68,6 @@ export const getMemberTool = tool('auparl_get_member', {
   }),
   errors: [
     {
-      reason: 'mirror_busy',
-      code: JsonRpcErrorCode.ServiceUnavailable,
-      thrownBy: 'service',
-      retryable: true,
-      when: 'Other reads occupy the mirror or SQLite holds a lock.',
-      recovery: 'Wait briefly and retry the same member IDs.',
-    },
-    {
-      reason: 'mirror_timeout',
-      code: JsonRpcErrorCode.Timeout,
-      thrownBy: 'service',
-      retryable: true,
-      when: 'The member activity read exceeds its execution deadline.',
-      recovery: 'Retry with fewer member IDs.',
-    },
-    {
       reason: 'invalid_id',
       code: JsonRpcErrorCode.ValidationError,
       when: 'An input is neither a PHID nor a prefixed OpenAustralia identifier.',
@@ -109,13 +105,15 @@ export const getMemberTool = tool('auparl_get_member', {
     const members = [...new Set(requested.flatMap(({ member }) => (member ? [member] : [])))];
     const activity =
       mirror && members.length ? await mirror.memberActivity(members, ctx.signal) : undefined;
+    const stats = activity?.status === 'ready' ? activity.stats : undefined;
     const results = requested.map(({ id, member }) =>
       member
-        ? { id, found: true as const, member, activity: activity?.get(member) ?? null }
+        ? { id, found: true as const, member, activity: stats?.get(member) ?? null }
         : { id, found: false as const },
     );
-    if (activity === null)
-      notices.push('Activity counts are unavailable during mirror initialization.');
+    if (activity && activity.status !== 'ready') {
+      notices.push(activityUnavailableNotice[activity.status]);
+    }
     if (results.some((row) => !row.found))
       notices.push('An identifier was not found. Use auparl_search_members to resolve a name.');
     const deferred_ids = ids.slice(25);

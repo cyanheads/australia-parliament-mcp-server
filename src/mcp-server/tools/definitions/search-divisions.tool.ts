@@ -26,9 +26,11 @@ export const searchDivisionsTool = tool('auparl_search_divisions', {
     from: optionalField(z.string().trim()).describe('Inclusive first sitting date (YYYY-MM-DD).'),
     until: optionalField(z.string().trim()).describe('Inclusive last sitting date (YYYY-MM-DD).'),
     bill: optionalField(z.string().trim()).describe(
-      'ParlInfo bill ID, ignoring case, or words in one bill title.',
+      'ParlInfo bill ID, ignoring case, or whole words (with optional trailing * prefix) in one bill title.',
     ),
-    heading: optionalField(z.string().trim()).describe('Words in the debate headings.'),
+    heading: optionalField(z.string().trim()).describe(
+      'Whole words (with optional trailing * prefix) in the debate headings.',
+    ),
     member: optionalField(z.string().trim()).describe(
       'Member name, PHID or prefixed OpenAustralia ID for a vote status per division.',
     ),

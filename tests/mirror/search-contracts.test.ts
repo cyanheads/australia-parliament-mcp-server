@@ -138,7 +138,11 @@ describe('parliament mirror tool contracts', () => {
         expect(busy.structuredContent).toMatchObject({ error: { data: { retryable: true } } });
       }
       const member = await runToolContract(getMemberTool, { ids: ['A1'] });
-      assertError(member, JsonRpcErrorCode.ServiceUnavailable, 'mirror_busy');
+      roundTrip(member);
+      expect(member.structuredContent).toMatchObject({
+        results: [{ id: 'A1', found: true, activity: null }],
+        notices: [expect.stringContaining('mirror is busy')],
+      });
       expect(start).toHaveBeenCalledTimes(2);
     } finally {
       cancel.abort();
@@ -539,15 +543,174 @@ describe('parliament mirror tool contracts', () => {
           assertError(await pending, JsonRpcErrorCode.RequestCancelled);
         } else {
           await vi.runAllTimersAsync();
-          assertError(await pending, JsonRpcErrorCode.Timeout, 'mirror_timeout');
+          const result = await pending;
+          roundTrip(result);
+          expect(result.structuredContent).toMatchObject({
+            results: [{ id: 'A1', found: true, activity: null }],
+            notices: [expect.stringMatching(/timed out.*fewer IDs/iu)],
+          });
         }
         expect(stalled.kill).toHaveBeenCalledWith('SIGKILL');
       } finally {
         vi.useRealTimers();
       }
-      roundTrip(await runToolContract(getMemberTool, input));
+      const recovered = await runToolContract(getMemberTool, input);
+      roundTrip(recovered);
+      expect(recovered.structuredContent).toMatchObject({
+        results: [{ id: 'A1', found: true, activity: { speech_count: 2, division_count: 1 } }],
+      });
     },
   );
+
+  it('degrades SQLITE_BUSY to activity: null on get_member but propagates worker crashes', async () => {
+    await archive.mirror.runSync({ mode: 'init' });
+    const mockWorkerReply = (reply: object) => {
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const child = Object.defineProperties(new ChildProcess(), {
+        stdin: { value: stdin },
+        stdout: { value: stdout },
+      });
+      stdin.on('finish', () => {
+        stdout.end(JSON.stringify(reply));
+        child.emit('close', 0, null);
+      });
+      return child;
+    };
+    vi.mocked(spawn).mockReturnValueOnce(mockWorkerReply({ state: 'busy' }));
+    const busy = await runToolContract(getMemberTool, { ids: ['A1'] });
+    roundTrip(busy);
+    expect(busy.structuredContent).toMatchObject({
+      results: [{ id: 'A1', found: true, activity: null }],
+      notices: [expect.stringContaining('mirror is busy')],
+    });
+
+    vi.mocked(spawn).mockReturnValueOnce(mockWorkerReply({ state: 'failed' }));
+    const crashed = await runToolContract(getMemberTool, { ids: ['A1'] });
+    assertError(crashed, JsonRpcErrorCode.InternalError);
+  });
+
+  it('matches heading and bill words as whole tokens and trailing-* prefixes without substring over-matching', async () => {
+    const xml = sittingXml(earlyHouse)
+      .replace(
+        '<major-heading id="uk.org.publicwhip/debate/2023-06-01.1.0">Motions</major-heading>',
+        '<major-heading id="uk.org.publicwhip/debate/2023-06-01.1.0">Selection of Bills Committee; Report</major-heading>',
+      )
+      .replace(
+        '<minor-heading id="uk.org.publicwhip/debate/2023-06-01.1.2">Question put</minor-heading>',
+        '<minor-heading id="uk.org.publicwhip/debate/2023-06-01.1.2">Child Support — O\'Brien &amp; Café</minor-heading>',
+      )
+      .replace(
+        '>First Bill</bill>',
+        '>Opening the Doors of Opportunity Bill</bill><bill>Child Support Act</bill>',
+      )
+      .replace('>Division Bill</bill>', '>Child Support (COVID-19 (No. 2)) Bill</bill>')
+      .replace(
+        '<major-heading id="uk.org.publicwhip/debate/2023-06-01.2.0">Statements; Companion Business</major-heading>',
+        '<major-heading id="uk.org.publicwhip/debate/2023-06-01.2.0">Port of Darwin; Members\' Interests foo_bar</major-heading>',
+      );
+    archive.routes.set(`${parsedHouse}${earlyHouse}.xml`, () => new Response(xml));
+    const lateXml = sittingXml(lateHouse)
+      .replace(
+        '<major-heading id="uk.org.publicwhip/debate/2024-06-04.1.0">Motions</major-heading>',
+        '<major-heading id="uk.org.publicwhip/debate/2024-06-04.1.0">Portfolio Statements</major-heading>',
+      )
+      .replace('>First Bill</bill>', '>Port Access Bill</bill>')
+      .replace('>Division Bill</bill>', '>Port Access Bills</bill>');
+    archive.routes.set(`${parsedHouse}${lateHouse}.xml`, () => new Response(lateXml));
+    await archive.mirror.runSync({ mode: 'init' });
+
+    // Whole word "port" must not match Report, Support, or Opportunity
+    const speechPort = await runToolContract(searchSpeechesTool, {
+      heading: 'port',
+      from: earlyHouse,
+      until: lateHouse,
+    });
+    roundTrip(speechPort);
+    expect(speechPort.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ id: `representatives/${earlyHouse}.2.1` }],
+    });
+
+    const divPort = await runToolContract(searchDivisionsTool, {
+      heading: 'port',
+      from: earlyHouse,
+      until: lateHouse,
+    });
+    roundTrip(divPort);
+    expect(divPort.structuredContent).toMatchObject({ total: 0, rows: [] });
+
+    // Trailing * matches prefix "Portfolio" as well as "Port"
+    const speechPortPrefix = await runToolContract(searchSpeechesTool, {
+      heading: 'port*',
+      from: earlyHouse,
+      until: lateHouse,
+    });
+    roundTrip(speechPortPrefix);
+    expect(speechPortPrefix.structuredContent).toMatchObject({ total: 3 });
+
+    // Bill whole-word vs prefix vs same-bill multi-word
+    const billPort = await runToolContract(searchDivisionsTool, {
+      bill: 'port',
+      from: earlyHouse,
+      until: lateHouse,
+    });
+    roundTrip(billPort);
+    expect(billPort.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ date: lateHouse }],
+    });
+    const billPlural = await runToolContract(searchDivisionsTool, {
+      bill: 'bill*',
+      from: earlyHouse,
+      until: lateHouse,
+    });
+    roundTrip(billPlural);
+    expect(billPlural.structuredContent).toMatchObject({ total: 2 });
+    const billCrossRow = await runToolContract(searchSpeechesTool, {
+      bill: 'Opportunity Support',
+      from: earlyHouse,
+      until: earlyHouse,
+    });
+    roundTrip(billCrossRow);
+    expect(billCrossRow.structuredContent).toMatchObject({ total: 0, rows: [] });
+
+    // Punctuation, diacritics, apostrophes, hyphens, underscores
+    for (const heading of ['report', 'cafe', "O'Brien", 'Members', 'foo', 'bar', 'foo_bar']) {
+      const res = await runToolContract(searchSpeechesTool, {
+        heading,
+        from: earlyHouse,
+        until: earlyHouse,
+      });
+      roundTrip(res);
+      expect(searchSpeechesTool.output.parse(res.structuredContent).total).toBeGreaterThan(0);
+    }
+    const covidBill = await runToolContract(searchDivisionsTool, {
+      bill: 'COVID-19 (No. 2)',
+      from: earlyHouse,
+      until: earlyHouse,
+    });
+    roundTrip(covidBill);
+    expect(covidBill.structuredContent).toMatchObject({ total: 1 });
+  });
+
+  it('returns zero rows for punctuation-only and malformed wildcard heading and bill filters', async () => {
+    await archive.mirror.runSync({ mode: 'init' });
+    for (const [tool, filter] of [
+      [searchSpeechesTool, { heading: '???' }],
+      [searchSpeechesTool, { heading: '*' }],
+      [searchSpeechesTool, { bill: '*port' }],
+      [searchSpeechesTool, { bill: 'a*b' }],
+      [searchDivisionsTool, { heading: 'no.*' }],
+      [searchDivisionsTool, { heading: 'port *' }],
+      [searchDivisionsTool, { bill: 'foo-\u0301*' }],
+      [searchDivisionsTool, { bill: '???' }],
+    ] as const) {
+      const res = await runToolContract(tool, filter);
+      roundTrip(res);
+      expect(res.structuredContent).toMatchObject({ total: 0, rows: [] });
+    }
+  });
 
   it('renders cold, invalid, ambiguous and upstream errors with stable reasons and recovery', async () => {
     for (const [tool, input] of [
@@ -596,7 +759,10 @@ describe('parliament mirror tool contracts', () => {
   });
 
   it.each([
-    ['upstream_format', () => new Response('bad JSON')],
+    [
+      'upstream_format',
+      () => new Response('bad JSON', { headers: { 'content-type': 'application/json' } }),
+    ],
     ['upstream_unavailable', () => new Response(null, { status: 404 })],
   ])('reports a cold member source failure as %s', async (reason, reply) => {
     archive.routes.set(`${handbookUrl}individuals`, reply);

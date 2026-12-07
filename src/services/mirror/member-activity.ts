@@ -36,12 +36,18 @@ export const memberStatsSchema = z
 
 const totals = memberStatsSchema.extend({ position: z.number().int() });
 
-/** Return one snapshot of counts, or null while the first mirror import is incomplete. */
+/** Indexed activity counts per member, or the transient mirror state preventing reads. */
+export type MemberStats = z.infer<typeof memberStatsSchema>;
+export type MemberActivityResult =
+  | { status: 'ready'; stats: Map<MemberHistory, MemberStats> }
+  | { status: 'initializing' | 'busy' | 'timeout' };
+
+/** Return one snapshot of counts, or a transient unavailability status when the mirror cannot serve. */
 export async function memberActivity(
   reader: MirrorReadProcess,
   members: MemberHistory[],
   signal?: AbortSignal,
-) {
+): Promise<MemberActivityResult> {
   const terms = members.map((member) => member.seat_terms.map((term) => term.id));
   try {
     const { rows } = await reader.read(
@@ -73,15 +79,26 @@ export async function memberActivity(
       },
       signal,
     );
-    return new Map(
-      rows.map((row) => {
-        const { position, ...stats } = totals.parse(row);
-        return [members[position], stats] as const;
-      }),
-    );
+    const stats = new Map<MemberHistory, MemberStats>();
+    for (const row of rows) {
+      const { position, ...counts } = totals.parse(row);
+      const member = members[position];
+      if (!member) throw new Error(`Activity query returned out-of-range position ${position}.`);
+      stats.set(member, counts);
+    }
+    return { status: 'ready', stats };
   } catch (error) {
     signal?.throwIfAborted();
-    if (error instanceof McpError && error.data?.reason === 'mirror_initializing') return null;
+    if (error instanceof McpError) {
+      switch (error.data?.reason) {
+        case 'mirror_initializing':
+          return { status: 'initializing' };
+        case 'mirror_busy':
+          return { status: 'busy' };
+        case 'mirror_timeout':
+          return { status: 'timeout' };
+      }
+    }
     throw error;
   }
 }

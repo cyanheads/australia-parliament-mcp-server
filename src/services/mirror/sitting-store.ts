@@ -77,7 +77,7 @@ export function createSittingStore(path: string) {
     path,
     table: 'sittings',
     primaryKey: 'id',
-    version: 3,
+    version: 4,
     columns: {
       id: 'TEXT',
       house: 'TEXT NOT NULL',
@@ -159,6 +159,49 @@ export function createSittingStore(path: string) {
             CREATE INDEX bills_sitting ON bills(sitting_id);
             CREATE INDEX bills_parent ON bills(parent_id, id);
             ${sittingTriggers}
+          `);
+        },
+      },
+      {
+        version: 4,
+        up(db) {
+          db.exec(`
+            CREATE VIRTUAL TABLE speeches_heading_fts USING fts5(
+              heading, content='speeches', content_rowid='rowid',
+              tokenize='unicode61 remove_diacritics 2 separators ''_'''
+            );
+            CREATE TRIGGER speeches_heading_insert AFTER INSERT ON speeches BEGIN
+              INSERT INTO speeches_heading_fts(rowid, heading) VALUES (NEW.rowid, NEW.heading);
+            END;
+            CREATE TRIGGER speeches_heading_delete AFTER DELETE ON speeches BEGIN
+              INSERT INTO speeches_heading_fts(speeches_heading_fts, rowid, heading)
+                VALUES ('delete', OLD.rowid, OLD.heading);
+            END;
+            CREATE VIRTUAL TABLE divisions_heading_fts USING fts5(
+              heading_key, content='divisions', content_rowid='rowid',
+              tokenize='unicode61 remove_diacritics 2 separators ''_'''
+            );
+            CREATE TRIGGER divisions_heading_insert AFTER INSERT ON divisions BEGIN
+              INSERT INTO divisions_heading_fts(rowid, heading_key) VALUES (NEW.rowid, NEW.heading_key);
+            END;
+            CREATE TRIGGER divisions_heading_delete AFTER DELETE ON divisions BEGIN
+              INSERT INTO divisions_heading_fts(divisions_heading_fts, rowid, heading_key)
+                VALUES ('delete', OLD.rowid, OLD.heading_key);
+            END;
+            CREATE VIRTUAL TABLE bills_title_fts USING fts5(
+              title, content='bills', content_rowid='rowid',
+              tokenize='unicode61 remove_diacritics 2 separators ''_'''
+            );
+            CREATE TRIGGER bills_title_insert AFTER INSERT ON bills BEGIN
+              INSERT INTO bills_title_fts(rowid, title) VALUES (NEW.rowid, NEW.title);
+            END;
+            CREATE TRIGGER bills_title_delete AFTER DELETE ON bills BEGIN
+              INSERT INTO bills_title_fts(bills_title_fts, rowid, title)
+                VALUES ('delete', OLD.rowid, OLD.title);
+            END;
+            INSERT INTO speeches_heading_fts(speeches_heading_fts) VALUES ('rebuild');
+            INSERT INTO divisions_heading_fts(divisions_heading_fts) VALUES ('rebuild');
+            INSERT INTO bills_title_fts(bills_title_fts) VALUES ('rebuild');
           `);
         },
       },

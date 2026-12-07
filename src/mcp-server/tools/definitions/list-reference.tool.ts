@@ -39,13 +39,24 @@ const vocabulary = {
       meaning: 'Both words must match. Unquoted words match related forms through stemming.',
     },
     {
+      value: 'climate AND policy',
+      meaning:
+        'Explicit conjunction, identical to whitespace. Lowercase and or quoted "AND" match as words.',
+    },
+    {
       value: '"climate change"',
       meaning:
         'Match these unstemmed words adjacent and in order within one field. Case and diacritics are ignored.',
     },
     {
+      value: 'housing NOT rent',
+      meaning:
+        'Exclude the following term (word, prefix*, or quoted literal; AND NOT is also accepted). NOT requires a positive term first and replaces -term; NEAR is not supported. Lowercase not or quoted "NOT" match as words.',
+    },
+    {
       value: 'budget OR treasury',
-      meaning: 'Match either clause. Implicit AND binds more tightly.',
+      meaning:
+        'Match either clause. OR has the lowest precedence; whitespace, AND and binary NOT bind within each clause.',
     },
     { value: 'parliam*', meaning: 'Match words beginning with the stated prefix.' },
   ],

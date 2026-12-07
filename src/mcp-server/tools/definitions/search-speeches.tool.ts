@@ -19,18 +19,20 @@ import {
 
 export const searchSpeechesTool = tool('auparl_search_speeches', {
   description:
-    'Search House and Senate Hansard speeches since 2006 using words, quoted phrases, uppercase OR and trailing prefix wildcards. Filter by speaker, venue, bill, heading, party or date. Returns verbatim excerpts or full speeches and house-qualified IDs for auparl_get_sitting. Requires an initialized mirror.',
+    'Search House and Senate Hansard speeches since 2006 using words, quoted phrases, uppercase AND, binary NOT and OR, and trailing prefix wildcards. Filter by speaker, venue, bill, heading, party or date. Returns verbatim excerpts or full speeches and house-qualified IDs for auparl_get_sitting. Requires an initialized mirror.',
   annotations,
   input: z.object({
     house: optionalField(HouseSchema).describe('Restrict the search to one house.'),
     from: optionalField(z.string().trim()).describe('Inclusive first sitting date (YYYY-MM-DD).'),
     until: optionalField(z.string().trim()).describe('Inclusive last sitting date (YYYY-MM-DD).'),
     bill: optionalField(z.string().trim()).describe(
-      'ParlInfo bill ID, ignoring case, or words in one bill title.',
+      'ParlInfo bill ID, ignoring case, or whole words (with optional trailing * prefix) in one bill title.',
     ),
-    heading: optionalField(z.string().trim()).describe('Words in the debate headings.'),
+    heading: optionalField(z.string().trim()).describe(
+      'Whole words (with optional trailing * prefix) in the debate headings.',
+    ),
     query: optionalField(z.string().trim()).describe(
-      'Stemmed words, literal quoted words or phrases, uppercase OR, or a trailing * for a prefix. Omit to browse.',
+      'Stemmed words, literal quoted words or phrases, uppercase AND, binary NOT and OR, or a trailing * for a prefix. Omit to browse.',
     ),
     speaker: optionalField(z.string().trim()).describe(
       'Speaker name, PHID or prefixed OpenAustralia ID.',
