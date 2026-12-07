@@ -7,6 +7,7 @@ import {
   HeadingSchema,
   HouseSchema,
   SittingDaySchema,
+  SpeechSchema,
   VenueSchema,
 } from '../../../services/hansard/types.js';
 import { getMembersService } from '../../../services/members/members-service.js';
@@ -125,11 +126,19 @@ export const getSittingTool = tool('auparl_get_sitting', {
         z
           .object({
             id: z.string().describe('House-qualified speech ID.'),
+            speaker_name: SpeechSchema.shape.speaker_name,
+            speaker_kind: SpeechSchema.shape.speaker_kind,
+            talk_type: SpeechSchema.shape.talk_type,
+            time: SpeechSchema.shape.time,
+            major_heading: SpeechSchema.shape.major_heading,
+            minor_heading: SpeechSchema.shape.minor_heading,
             markdown: z.string().describe('Complete speech text rendered as Markdown.'),
           })
-          .describe('One complete speech.'),
+          .describe('One complete speech with speaker and heading metadata.'),
       )
-      .describe('Verbatim speeches converted from source XML to Markdown.'),
+      .describe(
+        'Verbatim speeches with speaker and heading metadata, converted from source XML to Markdown.',
+      ),
     next_start: z
       .number()
       .int()
@@ -296,7 +305,16 @@ export const getSittingTool = tool('auparl_get_sitting', {
           : 'Text pages are limited to 100 complete speeches. Continue at next_start.',
       );
     const texts = input.include_text
-      ? day.speeches.slice(start, end).map((s) => ({ id: s.id, markdown: s.markdown }))
+      ? day.speeches.slice(start, end).map((s) => ({
+          id: s.id,
+          speaker_name: s.speaker_name,
+          speaker_kind: s.speaker_kind,
+          talk_type: s.talk_type,
+          time: s.time,
+          major_heading: s.major_heading,
+          minor_heading: s.minor_heading,
+          markdown: s.markdown,
+        }))
       : [];
     return {
       ...base,

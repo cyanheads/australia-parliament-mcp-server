@@ -218,6 +218,12 @@ describe('auparl_get_sitting', () => {
     expect(data.texts).toHaveLength(100);
     expect(data.texts[0]).toEqual({
       id: `representatives/${date}.1.3`,
+      speaker_name: 'Honourable members',
+      speaker_kind: 'collective',
+      talk_type: null,
+      time: null,
+      major_heading: 'Motions',
+      minor_heading: 'Question put',
       markdown: 'Opening paragraph.\n\nThat the bill be now read.',
     });
     expect(data.notices).toContain(
@@ -242,8 +248,26 @@ describe('auparl_get_sitting', () => {
     );
     expect(lastPage.outline).toEqual(data.outline);
     expect(lastPage.texts).toEqual([
-      { id: `representatives/${date}.3.98`, markdown: 'Additional speech 98.' },
-      { id: `representatives/${date}.3.99`, markdown: 'Additional speech 99.' },
+      {
+        id: `representatives/${date}.3.98`,
+        speaker_name: 'Unlisted Speaker',
+        speaker_kind: 'member',
+        talk_type: null,
+        time: null,
+        major_heading: 'Statements; Companion Business',
+        minor_heading: null,
+        markdown: 'Additional speech 98.',
+      },
+      {
+        id: `representatives/${date}.3.99`,
+        speaker_name: 'Unlisted Speaker',
+        speaker_kind: 'member',
+        talk_type: null,
+        time: null,
+        major_heading: 'Statements; Companion Business',
+        minor_heading: null,
+        markdown: 'Additional speech 99.',
+      },
     ]);
     expect(lastPage.next_start).toBeNull();
     expect(lastPage.totalCount).toBe(103);
@@ -457,6 +481,97 @@ describe('auparl_get_sitting', () => {
     expect(tail).toMatchObject({ texts: [expect.any(Object)], next_start: null, outline: null });
     const past = success(await finish(runToolContract(getSittingTool, { ...request, start: 104 })));
     expect(past).toMatchObject({ found: true, texts: [], next_start: null, outline: null });
+  });
+
+  it('includes speaker and heading metadata on texts in outline none mode without loading members', async () => {
+    const prefix = `uk.org.publicwhip/lords/${date}`;
+    const xml = `<debates date="${date}" proof="0" url="${dayUrl}">
+      <major-heading id="${prefix}.1.0">STATEMENTS BY SENATORS</major-heading>
+      <minor-heading id="${prefix}.1.1">Housing</minor-heading>
+      <speech id="${prefix}.1.2" time="13:30:00" speakerid="uk.org.publicwhip/lord/30001" speakername="Senator McKay" talktype="speech"><p>Opening remarks.</p></speech>
+      <speech id="${prefix}.1.3" time="13:31:00" speakerid="uk.org.publicwhip/lord/30002" speakername="Sue Lines" talktype="interjection"><p>Order!</p></speech>
+      <speech id="${prefix}.1.4" time="00:00:00" speakerid="unknown" speakername="Honourable senators"><p>Hear, hear!</p></speech>
+      <major-heading id="${prefix}.2.0">QUESTIONS WITHOUT NOTICE</major-heading>
+      <speech id="${prefix}.2.1" time="unknown" nospeaker="true"><p>Question time began.</p></speech>
+    </debates>`;
+    routes.set(senateFile, () => new Response(xml));
+    const reply = await finish(
+      runToolContract(getSittingTool, {
+        speech_id: `senate/${date}.1.2`,
+        outline: 'none',
+        include_text: true,
+        limit: 10,
+      }),
+    );
+    const data = getSittingTool.output.parse(success(reply));
+    expect(data).toMatchObject({
+      found: true,
+      outline: null,
+      url: dayUrl,
+      proof: false,
+      totalCount: 4,
+      next_start: null,
+    });
+    expect(data.texts).toEqual([
+      {
+        id: `senate/${date}.1.2`,
+        speaker_name: 'Senator McKay',
+        speaker_kind: 'member',
+        talk_type: 'speech',
+        time: '13:30:00',
+        major_heading: 'STATEMENTS BY SENATORS',
+        minor_heading: 'Housing',
+        markdown: 'Opening remarks.',
+      },
+      {
+        id: `senate/${date}.1.3`,
+        speaker_name: 'Sue Lines',
+        speaker_kind: 'member',
+        talk_type: 'interjection',
+        time: '13:31:00',
+        major_heading: 'STATEMENTS BY SENATORS',
+        minor_heading: 'Housing',
+        markdown: 'Order!',
+      },
+      {
+        id: `senate/${date}.1.4`,
+        speaker_name: 'Honourable senators',
+        speaker_kind: 'collective',
+        talk_type: null,
+        time: null,
+        major_heading: 'STATEMENTS BY SENATORS',
+        minor_heading: 'Housing',
+        markdown: 'Hear, hear!',
+      },
+      {
+        id: `senate/${date}.2.1`,
+        speaker_name: null,
+        speaker_kind: 'none',
+        talk_type: null,
+        time: null,
+        major_heading: 'QUESTIONS WITHOUT NOTICE',
+        minor_heading: null,
+        markdown: 'Question time began.',
+      },
+    ]);
+    // outline: "none" must not load Handbook or OpenAustralia member sources.
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([senateFile]);
+    // Verify texts[] parity across headings, page, and full outline modes.
+    for (const outline of ['headings', 'page', 'full'] as const) {
+      const other = getSittingTool.output.parse(
+        success(
+          await finish(
+            runToolContract(getSittingTool, {
+              speech_id: `senate/${date}.1.2`,
+              outline,
+              include_text: true,
+              limit: 10,
+            }),
+          ),
+        ),
+      );
+      expect(other.texts).toEqual(data.texts);
+    }
   });
 
   it('keeps stale text-only positions distinguishable from absent sittings', async () => {
