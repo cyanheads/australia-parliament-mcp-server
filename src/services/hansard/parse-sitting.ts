@@ -140,6 +140,7 @@ export function parseSitting(key: SittingKey, parsedXml: string, origXml?: strin
   let major: Heading | null = null;
   let minor: Heading | null = null;
   let activeBills: BillTag[] = [];
+  let lastSpeech: Speech | null = null;
   let url = sourceLink(root.attributes.url);
 
   for (const [ordinal, node] of elements(root.children).entries()) {
@@ -164,6 +165,7 @@ export function parseSitting(key: SittingKey, parsedXml: string, origXml?: strin
     if (tag === 'major-heading' || tag === 'minor-heading') {
       const level = tag === 'major-heading' ? 'major' : 'minor';
       activeBills = [];
+      lastSpeech = null;
       const headingTitle = xmlText(node.children).trim();
       // An empty heading separates proceedings without supplying a display title.
       if (!headingTitle) {
@@ -206,7 +208,7 @@ export function parseSitting(key: SittingKey, parsedXml: string, origXml?: strin
           : sourceSpeaker === 'unknown'
             ? 'collective'
             : 'member';
-      speeches.push({
+      const speech: Speech = {
         ...proceedings,
         speaker_kind,
         speaker_name: attributes.speakername?.trim() || null,
@@ -215,17 +217,19 @@ export function parseSitting(key: SittingKey, parsedXml: string, origXml?: strin
         word_count: count(attributes.approximate_wordcount),
         bills: activeBills,
         ...renderSpeech(node.children),
-      });
+      };
+      speeches.push(speech);
+      lastSpeech = speech;
     } else if (tag === 'division') {
-      const previous = speeches.at(-1);
       const data = divisionData(node, key);
       tags.push(...data.bills);
       divisions.push({
         ...proceedings,
         ...data,
-        preceding_speech_id: previous?.id ?? null,
-        preceding_question: previous?.final_paragraph ?? null,
+        preceding_speech_id: lastSpeech?.id ?? null,
+        preceding_question: lastSpeech?.final_paragraph ?? null,
       });
+      lastSpeech = null;
     } else {
       sourceFormat('The Hansard archive returned an unsupported proceedings element.');
     }

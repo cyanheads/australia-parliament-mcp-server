@@ -68,7 +68,7 @@ describe('parseSitting', () => {
       )
       .replace(
         '<adjournment/>',
-        '<debate><debateinfo><title>Statements</title><cognate><cognateinfo><title>Companion Business</title></cognateinfo></cognate></debateinfo></debate>',
+        '<debate><debateinfo><title>Statements</title><cognate><cognateinfo><title>Companion Business</title></cognateinfo></cognate></debateinfo><speech/></debate>',
       );
     for (const original of [undefined, mismatched, impossibleSplit]) {
       const result = parseSitting(house, xml, original);
@@ -174,5 +174,246 @@ describe('parseSitting', () => {
         data: expect.objectContaining({ reason: 'upstream_format', retryable: false }),
       }),
     );
+  });
+
+  it('clears preceding speech fields across headings and divisions while keeping speech-then-division', () => {
+    const dayDate = '2024-11-28';
+    const prefix = `uk.org.publicwhip/lords/${dayDate}`;
+    const division = (pos: string, num: number) =>
+      `<division id="${prefix}.${pos}" divdate="${dayDate}" divnumber="${num}"><divisioncount ayes="30" noes="25"/></division>`;
+    const xml = `<debates date="${dayDate}" proof="0" url="https://www.aph.gov.au/hansard/example">
+      <major-heading id="${prefix}.1.0">First Debate</major-heading>
+      <speech id="${prefix}.1.1" speakerid="uk.org.publicwhip/lord/30001" speakername="Sue Lines"><p>Question on bill one.</p></speech>
+      ${division('1.2', 1)}
+      ${division('1.3', 2)}
+      <speech id="${prefix}.1.4" speakerid="uk.org.publicwhip/lord/30001" speakername="Sue Lines"><p>Before minor heading.</p></speech>
+      <minor-heading id="${prefix}.2.1">Crimes Amendment Bill 2024</minor-heading>
+      <bills><bill id="r9999">Crimes Amendment Bill 2024</bill></bills>
+      ${division('2.2', 3)}
+      <speech id="${prefix}.2.3" speakerid="uk.org.publicwhip/lord/30001" speakername="Sue Lines"><p>Before major heading.</p></speech>
+      <major-heading id="${prefix}.3.0">Second Debate</major-heading>
+      ${division('3.1', 4)}
+      <speech id="${prefix}.3.2" speakerid="uk.org.publicwhip/lord/30001" speakername="Sue Lines"><p>Before empty minor.</p></speech>
+      <minor-heading id="${prefix}.3.3"> </minor-heading>
+      ${division('3.4', 5)}
+      <speech id="${prefix}.3.5" speakerid="uk.org.publicwhip/lord/30001" speakername="Sue Lines"><p>Before empty major.</p></speech>
+      <major-heading id="${prefix}.3.6"> </major-heading>
+      ${division('3.7', 6)}
+      <speech id="${prefix}.3.8" nospeaker="true"><p>Procedural question put.</p></speech>
+      ${division('3.9', 7)}
+      <speech id="${prefix}.3.10" speakerid="uk.org.publicwhip/lord/30001" speakername="Sue Lines"><p>Earlier speech text.</p></speech>
+      <speech id="${prefix}.3.11" speakerid="uk.org.publicwhip/lord/30001" speakername="Sue Lines"><table><tbody><tr><td>Only table</td></tr></tbody></table></speech>
+      ${division('3.12', 8)}
+    </debates>`;
+    const day = parseSitting({ house: 'senate', date: dayDate }, xml);
+    expect(
+      day.divisions.map(({ number, preceding_speech_id, preceding_question }) => ({
+        number,
+        preceding_speech_id,
+        preceding_question,
+      })),
+    ).toEqual([
+      {
+        number: 1,
+        preceding_speech_id: `senate/${dayDate}.1.1`,
+        preceding_question: 'Question on bill one.',
+      },
+      { number: 2, preceding_speech_id: null, preceding_question: null },
+      { number: 3, preceding_speech_id: null, preceding_question: null },
+      { number: 4, preceding_speech_id: null, preceding_question: null },
+      { number: 5, preceding_speech_id: null, preceding_question: null },
+      { number: 6, preceding_speech_id: null, preceding_question: null },
+      {
+        number: 7,
+        preceding_speech_id: `senate/${dayDate}.3.8`,
+        preceding_question: 'Procedural question put.',
+      },
+      {
+        number: 8,
+        preceding_speech_id: `senate/${dayDate}.3.11`,
+        preceding_question: null,
+      },
+    ]);
+  });
+
+  it('filters non-emitting debates before collapsing adjacent duplicate titles in House origxml', () => {
+    const makeDay = (dayDate: string, majors: string[]) => {
+      const prefix = `uk.org.publicwhip/debate/${dayDate}`;
+      const body = majors
+        .map(
+          (heading, index) =>
+            `<major-heading id="${prefix}.${index + 1}.0">${heading}</major-heading><speech id="${prefix}.${index + 1}.1" nospeaker="true"><p>Text ${index}.</p></speech>`,
+        )
+        .join('');
+      return `<debates date="${dayDate}" proof="0" url="https://www.aph.gov.au/hansard/example">${body}</debates>`;
+    };
+    const makeOrig = (dayDate: string, secondVenue: string, debatesXml: string) =>
+      `<hansard><session.header><chamber>HOUSE OF REPS</chamber><date>${dayDate}</date></session.header><chamber.xscript><business.start/></chamber.xscript><${secondVenue}>${debatesXml}</${secondVenue}></hansard>`;
+
+    // Non-emitting trailing debate (2026-11-24 shape).
+    const trailingDate = '2026-11-24';
+    const trailingDay = parseSitting(
+      { house: 'representatives', date: trailingDate },
+      makeDay(trailingDate, [
+        'CHAMBER ITEM',
+        'GRIEVANCE DEBATE',
+        'CONSTITUENCY STATEMENTS',
+        'BILLS',
+      ]),
+      makeOrig(
+        trailingDate,
+        'fedchamb.xscript',
+        `<debate><debateinfo><title>GRIEVANCE DEBATE</title></debateinfo><subdebate.1><speech/></subdebate.1></debate>
+         <debate><debateinfo><title>CONSTITUENCY STATEMENTS</title></debateinfo><speech/></debate>
+         <debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebate.2><speech/></subdebate.2></subdebate.1></debate>
+         <debate><debateinfo><title>ADJOURNMENT</title></debateinfo><debate.text><body><p>Federation Chamber adjourned.</p></body></debate.text></debate>`,
+      ),
+    );
+    expect(trailingDay.venue_known).toBe(true);
+    expect(trailingDay.headings.map(({ title, venue }) => [title, venue])).toEqual([
+      ['CHAMBER ITEM', 'chamber'],
+      ['GRIEVANCE DEBATE', 'federation_chamber'],
+      ['CONSTITUENCY STATEMENTS', 'federation_chamber'],
+      ['BILLS', 'federation_chamber'],
+    ]);
+
+    // Adjacent duplicate titles including cognates, while non-adjacent repeats stay distinct (2026-06-29 shape).
+    const dupDate = '2026-06-29';
+    const dupDay = parseSitting(
+      { house: 'representatives', date: dupDate },
+      makeDay(dupDate, [
+        'CHAMBER ITEM',
+        'CONSTITUENCY STATEMENTS; Companion',
+        "PRIVATE MEMBERS' BUSINESS",
+        'STATEMENTS BY MEMBERS',
+        "PRIVATE MEMBERS' BUSINESS",
+      ]),
+      makeOrig(
+        dupDate,
+        'fedchamb.xscript',
+        `<debate><debateinfo><title>CONSTITUENCY STATEMENTS</title><cognate><cognateinfo><title>Companion</title></cognateinfo></cognate></debateinfo><speech/></debate>
+         <debate><debateinfo><title>constituency  statements</title><cognate><cognateinfo><title>companion</title></cognateinfo></cognate></debateinfo><speech/></debate>
+         <debate><debateinfo><title>PRIVATE MEMBERS' BUSINESS</title></debateinfo><speech/></debate>
+         <debate><debateinfo><title>PRIVATE MEMBERS' BUSINESS</title></debateinfo><speech/></debate>
+         <debate><debateinfo><title>STATEMENTS BY MEMBERS</title></debateinfo><speech/></debate>
+         <debate><debateinfo><title>PRIVATE MEMBERS' BUSINESS</title></debateinfo><speech/></debate>`,
+      ),
+    );
+    expect(dupDay.venue_known).toBe(true);
+    expect(dupDay.headings.map(({ venue }) => venue)).toEqual([
+      'chamber',
+      'federation_chamber',
+      'federation_chamber',
+      'federation_chamber',
+      'federation_chamber',
+    ]);
+
+    // Intervening non-emitting debate joins identical flanking titles (2026-10-14 shape: filter BEFORE collapse).
+    const joinDate = '2026-10-14';
+    const joinDay = parseSitting(
+      { house: 'representatives', date: joinDate },
+      makeDay(joinDate, ['CHAMBER ITEM', 'CONSTITUENCY STATEMENTS', 'CONDOLENCES']),
+      makeOrig(
+        joinDate,
+        'fedchamb.xscript',
+        `<debate><debateinfo><title>CONSTITUENCY STATEMENTS</title></debateinfo><speech/></debate>
+         <debate><debateinfo><title>CONDOLENCES</title></debateinfo><speech/></debate>
+         <debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebate.text><a href="r1">Bill</a></subdebate.text></subdebate.1></debate>
+         <debate><debateinfo><title>CONDOLENCES</title></debateinfo><speech/></debate>`,
+      ),
+    );
+    expect(joinDay.venue_known).toBe(true);
+    expect(joinDay.headings.map(({ title, venue }) => [title, venue])).toEqual([
+      ['CHAMBER ITEM', 'chamber'],
+      ['CONSTITUENCY STATEMENTS', 'federation_chamber'],
+      ['CONDOLENCES', 'federation_chamber'],
+    ]);
+
+    // Post-2011 fedchamb emits on <question>/<answer>, not on dropped procedural tags like <para>/<continue>.
+    const qaDay = parseSitting(
+      { house: 'representatives', date: joinDate },
+      makeDay(joinDate, ['CHAMBER ITEM', 'QUESTIONS', 'ANSWERS']),
+      makeOrig(
+        joinDate,
+        'fedchamb.xscript',
+        `<debate><debateinfo><title>QUESTIONS</title></debateinfo><subdebate.1><question/></subdebate.1></debate>
+         <debate><debateinfo><title>SKIPPED</title></debateinfo><para/><continue/></debate>
+         <debate><debateinfo><title>ANSWERS</title></debateinfo><subdebate.1><subdebate.2><answer/></subdebate.2></subdebate.1></debate>`,
+      ),
+    );
+    expect(qaDay.venue_known).toBe(true);
+    expect(qaDay.headings.map(({ venue }) => venue)).toEqual([
+      'chamber',
+      'federation_chamber',
+      'federation_chamber',
+    ]);
+
+    // Pre-2011 maincomm emits on procedural tags directly or inside subdebates, but NOT inside debateinfo.
+    const pre2011Date = '2010-10-18';
+    const pre2011Day = parseSitting(
+      { house: 'representatives', date: pre2011Date },
+      makeDay(pre2011Date, ['CHAMBER ITEM', 'PROCEDURAL MOTION', 'ADJOURNMENT']),
+      makeOrig(
+        pre2011Date,
+        'maincomm.xscript',
+        `<debate><debateinfo><title>PROCEDURAL MOTION</title></debateinfo><motionnospeech/></debate>
+         <debate><debateinfo><title>ADJOURNMENT</title></debateinfo><subdebate.1><para/></subdebate.1></debate>`,
+      ),
+    );
+    expect(pre2011Day.venue_known).toBe(true);
+    expect(pre2011Day.headings.map(({ venue }) => venue)).toEqual([
+      'chamber',
+      'federation_chamber',
+      'federation_chamber',
+    ]);
+
+    // Zero remaining emitting debates (including <para> only inside <debateinfo>) stays unresolved, not chamber-only.
+    const zeroEmitting = parseSitting(
+      { house: 'representatives', date: pre2011Date },
+      makeDay(pre2011Date, ['CHAMBER ITEM', 'ONLY INFO']),
+      makeOrig(
+        pre2011Date,
+        'maincomm.xscript',
+        `<debate><debateinfo><title>ONLY INFO</title><cognate><para>text</para></cognate></debateinfo></debate>`,
+      ),
+    );
+    expect(zeroEmitting.venue_known).toBe(false);
+
+    // Malformed <debateinfo> (empty title or duplicate primary title) stays unresolved.
+    const badInfoEmpty = parseSitting(
+      { house: 'representatives', date: joinDate },
+      makeDay(joinDate, ['CHAMBER ITEM', 'BILLS']),
+      makeOrig(
+        joinDate,
+        'fedchamb.xscript',
+        `<debate><debateinfo><title>  </title></debateinfo><debate.text/></debate>
+         <debate><debateinfo><title>BILLS</title></debateinfo><speech/></debate>`,
+      ),
+    );
+    expect(badInfoEmpty.venue_known).toBe(false);
+
+    const badInfoDuplicate = parseSitting(
+      { house: 'representatives', date: joinDate },
+      makeDay(joinDate, ['CHAMBER ITEM', 'BILLS']),
+      makeOrig(
+        joinDate,
+        'fedchamb.xscript',
+        `<debate><debateinfo><title>BILLS</title><title>EXTRA</title></debateinfo><speech/></debate>`,
+      ),
+    );
+    expect(badInfoDuplicate.venue_known).toBe(false);
+
+    // Distinct cognate tuples must not collapse into one heading.
+    const distinctCognates = parseSitting(
+      { house: 'representatives', date: dupDate },
+      makeDay(dupDate, ['CHAMBER ITEM', 'BILLS; Alpha']),
+      makeOrig(
+        dupDate,
+        'fedchamb.xscript',
+        `<debate><debateinfo><title>BILLS</title><cognate><cognateinfo><title>Alpha</title></cognateinfo></cognate></debateinfo><speech/></debate>
+         <debate><debateinfo><title>BILLS</title><cognate><cognateinfo><title>Beta</title></cognateinfo></cognate></debateinfo><speech/></debate>`,
+      ),
+    );
+    expect(distinctCognates.venue_known).toBe(false);
   });
 });

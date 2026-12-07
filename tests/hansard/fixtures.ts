@@ -43,7 +43,7 @@ export function originalXml(date: string, secondVenue = 'maincomm.xscript') {
     <chamber.xscript><business.start/></chamber.xscript>
     <${secondVenue}>
       <business.start><title>Ignored procedure</title></business.start>
-      <debate><debateinfo><title>statements</title><cognate><cognateinfo><title>Companion Business</title></cognateinfo></cognate></debateinfo></debate>
+      <debate><debateinfo><title>statements</title><cognate><cognateinfo><title>Companion Business</title></cognateinfo></cognate></debateinfo><speech/></debate>
       <adjournment/>
     </${secondVenue}>
   </hansard>`;

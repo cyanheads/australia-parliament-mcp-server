@@ -6,13 +6,43 @@ import { type Element, elements, xmlRoot, xmlText } from './xml.js';
 const foldTitle = (title: string): string =>
   title.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
 
+// OpenAustralia's HansardRewriter runs on sittings from 2011-05-10 onward.
+const REWRITER_START_DATE = '2011-05-10';
+const SUBDEBATE_TAGS: ReadonlySet<string> = new Set([
+  'subdebate.1',
+  'subdebate.2',
+  'subdebate.3',
+  'subdebate.4',
+]);
+const REWRITTEN_EMITTING_TAGS: ReadonlySet<string> = new Set([
+  'speech',
+  'question',
+  'answer',
+  'division',
+]);
+const LEGACY_EMITTING_TAGS: ReadonlySet<string> = new Set([
+  ...REWRITTEN_EMITTING_TAGS,
+  'talk',
+  'motionnospeech',
+  'para',
+  'motion',
+  'interjection',
+  'quote',
+  'list',
+  'interrupt',
+  'amendments',
+  'table',
+  'separator',
+  'continue',
+]);
+
 /** Checks whether an unannotated parsed sitting still matches its last verified copy. */
 export function matchesParsedSitting(parsed: SittingDay, verified: SittingDay): boolean {
   return isDeepStrictEqual(parsed, applyHouseVenue(verified));
 }
 
-/** Whether an official debate's primary and cognate titles match a parsed major heading. */
-function matchesHeading(debate: Element, heading: string | undefined): boolean {
+/** Extracts folded primary and cognate titles from a debate, or null if debateinfo is malformed. */
+function debateTitles(debate: Element): string[] | null {
   const info = elements(debate.children, 'debateinfo');
   const primary = elements(
     info.flatMap(({ children }) => children),
@@ -23,13 +53,20 @@ function matchesHeading(debate: Element, heading: string | undefined): boolean {
     .flatMap(({ children }) => elements(children, 'cognateinfo'))
     .flatMap(({ children }) => elements(children, 'title'));
   const titles = [...primary, ...cognates].map(({ children }) => foldTitle(xmlText(children)));
-  const candidate = heading?.split(';').map(foldTitle);
-  return (
-    primary.length === 1 &&
-    titles.every(Boolean) &&
-    candidate?.length === titles.length &&
-    titles.every((title, index) => title === candidate[index])
-  );
+  return primary.length === 1 && titles.every(Boolean) ? titles : null;
+}
+
+function sameTuple(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+/** Whether a debate contains any tag openaustralia-parser emits, recursing only into subdebates. */
+function hasEmittingContent(node: Element, emittingTags: ReadonlySet<string>): boolean {
+  for (const child of elements(node.children)) {
+    if (emittingTags.has(child.tag)) return true;
+    if (SUBDEBATE_TAGS.has(child.tag) && hasEmittingContent(child, emittingTags)) return true;
+  }
+  return false;
 }
 
 /** First ordinal of the second venue, Infinity when none sat, or null when the split is unknown. */
@@ -51,16 +88,32 @@ function venueBoundary(day: SittingDay, origXml: string): number | null {
     second.length > 1
   )
     return null;
-  if (second.length === 0) return Number.POSITIVE_INFINITY;
+  const [secondVenue] = second;
+  if (!secondVenue) return Number.POSITIVE_INFINITY;
 
-  const debates = elements(
-    second.flatMap(({ children }) => children),
-    'debate',
-  );
+  const emittingTags =
+    secondVenue.tag === 'maincomm.xscript' && day.date < REWRITER_START_DATE
+      ? LEGACY_EMITTING_TAGS
+      : REWRITTEN_EMITTING_TAGS;
+  const debates = elements(secondVenue.children, 'debate');
+  const titleTuples: string[][] = [];
+  for (const debate of debates) {
+    const titles = debateTitles(debate);
+    if (!titles) return null;
+    if (!hasEmittingContent(debate, emittingTags)) continue;
+    const previous = titleTuples.at(-1);
+    if (previous && sameTuple(previous, titles)) continue;
+    titleTuples.push(titles);
+  }
   const major = day.headings.filter(({ level }) => level === 'major');
-  if (debates.length === 0 || debates.length > major.length) return null;
-  const trailing = major.slice(-debates.length);
-  if (!debates.every((debate, index) => matchesHeading(debate, trailing[index]?.title)))
+  if (titleTuples.length === 0 || titleTuples.length > major.length) return null;
+  const trailing = major.slice(-titleTuples.length);
+  if (
+    !titleTuples.every((titles, index) => {
+      const candidate = trailing[index]?.title.split(';').map(foldTitle);
+      return candidate !== undefined && sameTuple(titles, candidate);
+    })
+  )
     return null;
   const first = trailing[0];
   return first && day.divisions.every(({ ordinal }) => ordinal < first.ordinal)
