@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/australia-parliament-mcp-server",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "mcpName": "io.github.cyanheads/australia-parliament-mcp-server",
   "description": "Read and search Australian federal Hansard and recorded votes, and look up parliamentarians via MCP. STDIO or Streamable HTTP.",
   "homepage": "https://github.com/cyanheads/australia-parliament-mcp-server#readme",

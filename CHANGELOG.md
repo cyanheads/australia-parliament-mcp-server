@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.0](changelog/0.3.x/0.3.0.md) — 2026-12-07 · ⚠️ Breaking
+
+Parse uppercase AND and binary NOT in speech search (breaking for unquoted NEAR and bare/dangling operators), index whole-word heading and bill filters, add speaker and heading metadata to sitting texts, and tighten Hansard, member, and mirror handling.
+
 ## [0.2.1](changelog/0.2.x/0.2.1.md) — 2026-12-02
 
 Search Hansard for exact wording and filter divisions by a member’s recorded vote.

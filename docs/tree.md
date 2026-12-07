@@ -1,6 +1,6 @@
 # australia-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-03 07:34:33
+Generated on: 2026-12-07 16:13:27
 
 ```text
 australia-parliament-mcp-server/
@@ -26,6 +26,7 @@ australia-parliament-mcp-server/
 ├── changelog/
 │   ├── 0.1.x/
 │   ├── 0.2.x/
+│   ├── 0.3.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
