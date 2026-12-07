@@ -4,7 +4,7 @@ description: Use auparl_* to trace what an Australian federal parliamentarian sa
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -31,9 +31,9 @@ Use these keyless tools for federal House and Senate Hansard and recorded divisi
 
 ### Find and quote a speech
 
-Resolve the speaker first if there is ambiguity or you need coverage across terms. In `auparl_search_speeches`, use unquoted words for stemming or quote a word or phrase to require its unstemmed tokens, uppercase `OR` between alternatives, or a trailing wildcard on a single word. Adjacent terms are ANDed before OR. See `auparl_list_reference` topic `search_syntax` for examples. Select interjections explicitly when they matter. If a bill ID yields no matches, retry with words from the bill title to include title-only tags.
+Resolve the speaker first if there is ambiguity or you need coverage across terms. In `auparl_search_speeches`, use unquoted words for stemming or quote a word or phrase to require its unstemmed tokens, uppercase `AND` (equivalent to whitespace), binary `NOT` after a positive term (`housing NOT rent`; replaces `-term`), uppercase `OR` between alternatives (lowest precedence), or a trailing wildcard on a single word (`NEAR` is rejected; quote `"NOT"`, `"AND"`, or `"NEAR"` to search them literally). `heading` and title-word `bill` filters match whole words or trailing-`*` prefixes. See `auparl_list_reference` topic `search_syntax` for examples. Select interjections explicitly when they matter. If a bill ID yields no matches, retry with words from the bill title to include title-only tags.
 
-An opening excerpt may come from a heading or speaker-name match. Read the complete speech with `auparl_get_sitting` before attributing query words to the speaker. For the surrounding text, pass its `speech_id`, `include_text: true` and `outline: "none"`. Continue with `next_start`. If the mirror is unavailable or a date is missing from the index, use `auparl_list_reference` topic `sitting_days` for the relevant house and year, then read the day with `auparl_get_sitting`. Use the paged or full outline to find speech IDs. Speech-summary and text continuations are independent.
+An opening excerpt may come from a heading or speaker-name match. Read the complete speech with `auparl_get_sitting` before attributing query words to the speaker. For the surrounding text, pass its `speech_id`, `include_text: true` and `outline: "none"` — each `texts[]` entry carries `speaker_name`, `speaker_kind`, `talk_type`, `time`, `major_heading` and `minor_heading` alongside `id` and `markdown` without needing an outline pass. Continue with `next_start`. If the mirror is unavailable or a date is missing from the index, use `auparl_list_reference` topic `sitting_days` for the relevant house and year, then read the day with `auparl_get_sitting`. Use the paged or full outline to find speech IDs. Speech-summary and text continuations are independent.
 
 ### Trace a recorded vote
 

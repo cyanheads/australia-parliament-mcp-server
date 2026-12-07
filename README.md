@@ -46,7 +46,7 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 
 ### `auparl_search_speeches` <sub>tool</sub>
 
-- `query` accepts stemmed words, quoted words or phrases for unstemmed matches, uppercase `OR`, and a trailing `*`; omit it to browse by filters: `house`, `from` / `until`, `speaker` (name, PHID, or prefixed OpenAustralia ID), `party` (as of the sitting date), `venue`, `heading`, `bill` (ParlInfo ID or title words), `talk_type`. Interjections are left out unless `talk_type` asks for them
+- `query` accepts stemmed words, quoted words or phrases for unstemmed matches, uppercase `AND`, binary `NOT`, uppercase `OR` (lowest precedence), and a trailing `*` (`NEAR` and `-term` are rejected); omit it to browse by filters: `house`, `from` / `until`, `speaker` (name, PHID, or prefixed OpenAustralia ID), `party` (as of the sitting date), `venue`, `heading` (whole words or trailing-`*` prefixes), `bill` (ParlInfo ID or whole title words / trailing-`*` prefixes), `talk_type`. Interjections are left out unless `talk_type` asks for them
 - Each row holds a verbatim excerpt marked by `excerpt` (`match` or `opening`), `cut_start`, and `cut_end`, or the whole speech with `include_full_text: true`. `order` is `newest` (default) or `relevance`, which needs a `query`
 - Up to 100 rows per page (default 25) with an exact `total` and `next_offset`. A speaker name that matches several people fails as `ambiguous_member` with the candidates
 
@@ -55,14 +55,14 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 ### `auparl_get_sitting` <sub>tool</sub>
 
 - Select by `house` and `date`, or by `speech_id` alone. The default outline includes headings grouped by venue, divisions, bills, proof status, the day URL, and a total speech count. Use `outline: "page"` to browse speech summaries with `outline_offset` and `outline_limit` (default 25, up to 100). Continue at `next_outline_offset`, or use `outline: "full"` for every speech summary. For text alone, use `outline: "none"` with `include_text: true`. The day URL and proof status accompany the text.
-- `include_text: true` adds complete speeches as Markdown, up to 100 per page (default 10), from `start` (a position or speech ID, defaulting to the selected speech); continue with `next_start`
+- `include_text: true` adds complete speeches as Markdown with `speaker_name`, `speaker_kind`, `talk_type`, `time`, `major_heading`, and `minor_heading` metadata in every outline mode (including `outline: "none"`), up to 100 per page (default 10), from `start` (a position or speech ID, defaulting to the selected speech); continue with `next_start`
 - `found: false` comes with `before` / `after` (the nearest sitting dates) for a non-sitting date, or a notice naming the latest published date when the archive has yet to list the requested day. A stale `speech_id` can be recovered by browsing the current outline
 
 ---
 
 ### `auparl_search_divisions` <sub>tool</sub>
 
-- Filters: `house`, `from` / `until`, `bill` (ParlInfo ID or title words), `heading`. Newest first, up to 100 rows per page (default 25) with an exact `total` and `next_offset`
+- Filters: `house`, `from` / `until`, `bill` (ParlInfo ID or whole title words / trailing-`*` prefixes), `heading` (whole words or trailing-`*` prefixes). Newest first, up to 100 rows per page (default 25) with an exact `total` and `next_offset`
 - `member` (name, PHID, or prefixed OpenAustralia ID) adds `member_vote` to each row: `aye`, `no`, `paired`, `did_not_vote`, `not_a_member`, or null when the service history can't settle it. Add `vote: ["aye", "no"]` for the member’s recorded votes or include `"paired"` for pairings. A name that matches several people fails as `ambiguous_member`
 - Rows carry the reported counts and `party_tallies`; pass a row's `id` as `division_id` to `auparl_get_division` for the named voters
 
