@@ -317,10 +317,8 @@ export class MemberSnapshot {
     }
     const bounds =
       parliament && parliamentBounds(parliament, this.references.parliaments[index + 1]);
-    const today =
-      input.sitting_now && input.parliament === undefined && parties
-        ? canberraDate.format(new Date())
-        : undefined;
+    const currentOnly = Boolean(input.sitting_now) && input.parliament === undefined;
+    const today = currentOnly && parties ? canberraDate.format(new Date()) : undefined;
     const matchesOffice =
       office &&
       ((appointment: Appointment) => {
@@ -342,10 +340,10 @@ export class MemberSnapshot {
       if (!needsService && !today) {
         if (parties && !parties.has(fold(member.party))) continue;
       } else {
-        const current = input.sitting_now
+        const current = currentOnly
           ? member.service.find((entry) => entry.until === null)
           : undefined;
-        const service = input.sitting_now ? (current ? [current] : []) : member.service;
+        const service = currentOnly ? (current ? [current] : []) : member.service;
         if (
           !service.some(
             (entry) =>

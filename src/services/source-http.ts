@@ -4,7 +4,12 @@ import { createPacer, withRetry } from '@cyanheads/mcp-ts-core/utils';
 
 const maxQueueDepth = 32;
 const mib = 1024 * 1024;
-const sources = new Map([
+type SourcePolicy = {
+  pacer: ReturnType<typeof createPacer>;
+  maxBytes: number;
+  mediaType?: string;
+};
+const sources = new Map<string, SourcePolicy>([
   [
     'https://data.openaustralia.org.au',
     {
@@ -23,6 +28,7 @@ const sources = new Map([
       pacer: createPacer({ name: 'handbook', maxConcurrent: 2, maxQueueDepth }),
       // The Handbook's full individuals collection is about 7 MB.
       maxBytes: 24 * mib,
+      mediaType: 'application/json',
     },
   ],
   [
@@ -97,12 +103,29 @@ export function readSource(
               signal: deadline,
               redirect: 'error',
             });
-            if (response.status === 200)
+            if (response.status === 200) {
+              const mediaType = response.headers
+                .get('content-type')
+                ?.split(';', 1)[0]
+                ?.trim()
+                .toLowerCase();
+              if (source.mediaType && mediaType !== source.mediaType) {
+                try {
+                  await response.body?.cancel();
+                } catch {
+                  // Cancellation can fail if the transport has already closed the stream.
+                }
+                throw serviceUnavailable(
+                  'The parliamentary source returned an unexpected content type.',
+                  { reason: 'upstream_unavailable', status: response.status, retryable: true },
+                );
+              }
               return {
                 status: 200 as const,
                 headers: response.headers,
                 text: await readSourceText(response, source.maxBytes),
               };
+            }
             await response.body?.cancel();
             if (response.status === 304 || response.status === 404)
               return { status: response.status, headers: response.headers, text: '' };

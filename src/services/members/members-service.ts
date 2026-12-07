@@ -5,6 +5,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import { z } from 'zod';
 import { readSource } from '../source-http.js';
 import { endpointServiceSchema, handbookEntities, normalizeHandbook } from './handbook.js';
@@ -254,6 +255,11 @@ export class MembersService {
     } catch (error) {
       controller.signal.throwIfAborted();
       controller.abort(error);
+      logger.error(
+        'Member source refresh failed.',
+        error instanceof Error ? error : new Error(String(error)),
+        requestContextService.createRequestContext({ operation: 'members-refresh' }),
+      );
       if (error instanceof McpError && this.#cached) {
         const { data } = this.#cached;
         const snapshot = new MemberSnapshot(data, [

@@ -253,6 +253,80 @@ describe('member and reference tool contracts', () => {
     );
   });
 
+  it('matches sitting_now with parliament across historical service rows on both response surfaces', async () => {
+    expectData(
+      await runToolContract(searchMembersTool, {
+        name: 'Ada',
+        sitting_now: true,
+        parliament: 46,
+      }),
+      {
+        rows: [{ phid: 'A1', name: 'Ada McKay', sitting_now: true, party: 'Independent' }],
+        total: 1,
+        next_offset: null,
+      },
+    );
+    expectData(
+      await runToolContract(searchMembersTool, {
+        name: 'Ada',
+        sitting_now: true,
+        parliament: 46,
+        house: 'senate',
+        state: 'qld',
+        party: 'LIB',
+      }),
+      {
+        rows: [{ phid: 'A1', sitting_now: true, party: 'Independent' }],
+        total: 1,
+        next_offset: null,
+      },
+    );
+    expectData(
+      await runToolContract(searchMembersTool, {
+        name: 'Ada',
+        sitting_now: true,
+        parliament: 46,
+        offset: 1,
+      }),
+      {
+        rows: [],
+        total: 1,
+        next_offset: null,
+        notices: [expect.stringContaining('Offset 1')],
+      },
+    );
+    for (const filters of [
+      { name: 'Ada', sitting_now: true, parliament: 46, house: 'representatives' },
+      { name: 'Ada', sitting_now: true, parliament: 46, electorate: 'Bay' },
+      { name: 'Ada', sitting_now: true, parliament: 46, party: 'IND' },
+      { name: 'Ada', sitting_now: true, party: 'LIB' },
+      { name: 'Ada', sitting_now: false, parliament: 46 },
+    ] as const) {
+      expectData(await runToolContract(searchMembersTool, filters), {
+        rows: [],
+        total: 0,
+        next_offset: null,
+      });
+    }
+    expectData(
+      await runToolContract(searchMembersTool, {
+        name: 'Ada',
+        sitting_now: true,
+        party: 'IND',
+      }),
+      { rows: [{ phid: 'A1' }], total: 1 },
+    );
+    expectData(
+      await runToolContract(searchMembersTool, {
+        sitting_now: false,
+        parliament: 46,
+        house: 'representatives',
+        party: 'LIB',
+      }),
+      { rows: [{ person_id: 'person/10003' }], total: 1 },
+    );
+  });
+
   it('returns matching portfolio records on both surfaces and preserves page totals', async () => {
     const input = { office: 'Minister Education', office_date: '2023-01-01', limit: 101 };
     expectData(await runToolContract(searchMembersTool, input), {
@@ -563,7 +637,17 @@ describe('member and reference tool contracts', () => {
   it.each([
     ['houses', ['representatives', 'senate']],
     ['talk_types', ['speech', 'continuation', 'interjection']],
-    ['search_syntax', ['climate policy', '"climate change"', 'budget OR treasury', 'parliam*']],
+    [
+      'search_syntax',
+      [
+        'climate policy',
+        'climate AND policy',
+        '"climate change"',
+        'housing NOT rent',
+        'budget OR treasury',
+        'parliam*',
+      ],
+    ],
     [
       'id_formats',
       ['00AOU', 'person/10007', 'member/823', 'representatives/2026-11-26.3.3', 'r7554'],
@@ -687,7 +771,10 @@ describe('member and reference tool contracts', () => {
       'upstream_unavailable',
       'Retry later or inspect coverage with auparl_list_reference.',
     );
-    routes.set(`${handbookUrl}individuals`, () => new Response('{broken'));
+    routes.set(
+      `${handbookUrl}individuals`,
+      () => new Response('{broken', { headers: { 'content-type': 'application/json' } }),
+    );
     expectError(
       await runToolContract(searchMembersTool, {}),
       JsonRpcErrorCode.ServiceUnavailable,
@@ -700,6 +787,47 @@ describe('member and reference tool contracts', () => {
       'upstream_format',
       'Report the changed source format to the server operator.',
     );
+    vi.useFakeTimers();
+    try {
+      let htmlStarted = Promise.withResolvers<void>();
+      routes.set(`${handbookUrl}individuals`, () => {
+        htmlStarted.resolve();
+        return new Response('<!DOCTYPE html><html><body>Starting up</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      });
+      const htmlSearchPending = runToolContract(searchMembersTool, {});
+      await htmlStarted.promise;
+      await vi.advanceTimersByTimeAsync(15_000);
+      const htmlSearch = await htmlSearchPending;
+      expectError(
+        htmlSearch,
+        JsonRpcErrorCode.ServiceUnavailable,
+        'upstream_unavailable',
+        'Retry later or inspect coverage with auparl_list_reference.',
+      );
+      expect(htmlSearch.structuredContent).toMatchObject({
+        error: { data: { reason: 'upstream_unavailable', retryable: true } },
+      });
+
+      htmlStarted = Promise.withResolvers<void>();
+      const htmlGetPending = runToolContract(getMemberTool, { ids: ['A1'] });
+      await htmlStarted.promise;
+      await vi.advanceTimersByTimeAsync(15_000);
+      const htmlGet = await htmlGetPending;
+      expectError(
+        htmlGet,
+        JsonRpcErrorCode.ServiceUnavailable,
+        'upstream_unavailable',
+        'Retry later or inspect coverage with auparl_list_reference.',
+      );
+      expect(htmlGet.structuredContent).toMatchObject({
+        error: { data: { reason: 'upstream_unavailable', retryable: true } },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     routes.set(`${handbookUrl}individuals`, () => new Response(null, { status: 404 }));
     expectError(
       await runToolContract(getMemberTool, { ids: ['A1'] }),

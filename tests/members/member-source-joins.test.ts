@@ -196,6 +196,263 @@ describe('member source joins', () => {
     expect(() => memberData([], conflict)).toThrow('Duplicate PHID in OpenAustralia crosswalk');
   });
 
+  it('matches sitting_now with parliament across all service rows while keeping single-row and undated open-row invariants', () => {
+    const data = {
+      ...normalizeHandbook(
+        {
+          individuals: [
+            {
+              PHID: 'R36',
+              GivenName: 'Anthony',
+              FamilyName: 'Albanese',
+              DisplayName: 'Anthony Albanese',
+              InCurrentParliament: 'True',
+              Party: 'Australian Labor Party',
+              PartyAbbrev: 'ALP',
+              MPorSenator: ['MP'],
+              ServiceHistory_Start: '1996-03-02',
+              ServiceHistory_End: '9999-12-31',
+              RepresentedParliaments: [47, 48],
+              ElectorateService: [
+                {
+                  Electorate: 'Grayndler',
+                  State: 'New South Wales',
+                  ServiceStart: '2022-05-21',
+                  ServiceEnd: '2025-05-03',
+                },
+                {
+                  Electorate: 'Grayndler',
+                  State: 'New South Wales',
+                  ServiceStart: '2025-05-03',
+                  ServiceEnd: '9999-12-31',
+                },
+              ],
+              PartyParliamentaryService: [
+                {
+                  DateStart: '2022-05-21',
+                  DateEnd: '2025-05-03',
+                  SecondaryService: [
+                    { ValueID: 1, DateStart: '2022-05-21', DateEnd: '2025-05-03' },
+                  ],
+                },
+                {
+                  DateStart: '2025-05-03',
+                  DateEnd: '9999-12-31',
+                  SecondaryService: [
+                    { ValueID: 1, DateStart: '2025-05-03', DateEnd: '9999-12-31' },
+                  ],
+                },
+              ],
+            },
+            {
+              PHID: '290544',
+              GivenName: 'Michelle',
+              FamilyName: 'Ananda-Rajah',
+              DisplayName: 'Michelle Ananda-Rajah',
+              InCurrentParliament: 'True',
+              Party: 'Australian Labor Party',
+              PartyAbbrev: 'ALP',
+              MPorSenator: ['MP', 'Senator'],
+              SenateState: 'Victoria',
+              ServiceHistory_Start: '2022-05-21',
+              ServiceHistory_End: '9999-12-31',
+              RepresentedParliaments: [47, 48],
+              ElectorateService: [
+                {
+                  Electorate: 'Higgins',
+                  State: 'Victoria',
+                  ServiceStart: '2022-05-21',
+                  ServiceEnd: '2025-05-03',
+                },
+              ],
+              PartyParliamentaryService: [
+                {
+                  DateStart: '2022-05-21',
+                  DateEnd: '2025-05-03',
+                  SecondaryService: [
+                    { ValueID: 1, DateStart: '2022-05-21', DateEnd: '2025-05-03' },
+                  ],
+                },
+                {
+                  DateStart: '2025-07-01',
+                  DateEnd: '9999-12-31',
+                  SecondaryService: [
+                    { ValueID: 1, DateStart: '2025-07-01', DateEnd: '9999-12-31' },
+                  ],
+                },
+              ],
+            },
+            {
+              PHID: '286042',
+              GivenName: 'Allegra',
+              FamilyName: 'Spender',
+              DisplayName: 'Allegra Spender',
+              InCurrentParliament: 'True',
+              Party: 'Liberal Party of Australia',
+              PartyAbbrev: 'LIB',
+              MPorSenator: ['MP'],
+              ServiceHistory_Start: '2022-05-21',
+              ServiceHistory_End: '9999-12-31',
+              RepresentedParliaments: [47, 48],
+              ElectorateService: [
+                {
+                  Electorate: 'Wentworth',
+                  State: 'New South Wales',
+                  ServiceStart: '2022-05-21',
+                  ServiceEnd: '2025-05-03',
+                },
+                {
+                  Electorate: 'Wentworth',
+                  State: 'New South Wales',
+                  ServiceStart: '2025-05-03',
+                  ServiceEnd: '9999-12-31',
+                },
+              ],
+              PartyParliamentaryService: [
+                {
+                  DateStart: '2022-05-21',
+                  DateEnd: '2025-05-03',
+                  SecondaryService: [
+                    { ValueID: 19, DateStart: '2022-05-21', DateEnd: '2025-05-03' },
+                  ],
+                },
+                {
+                  DateStart: '2025-05-03',
+                  DateEnd: '9999-12-31',
+                  SecondaryService: [
+                    { ValueID: 4, DateStart: '2025-05-03', DateEnd: '9999-12-31' },
+                  ],
+                },
+              ],
+            },
+            {
+              PHID: 'FORMER47',
+              GivenName: 'Former',
+              FamilyName: 'Member',
+              DisplayName: 'Former Member',
+              InCurrentParliament: 'False',
+              Party: 'Liberal Party of Australia',
+              PartyAbbrev: 'LIB',
+              MPorSenator: ['MP'],
+              ServiceHistory_Start: '2022-05-21',
+              ServiceHistory_End: '2025-05-03',
+              RepresentedParliaments: [47],
+              ElectorateService: [
+                {
+                  Electorate: 'Higgins',
+                  State: 'Victoria',
+                  ServiceStart: '2022-05-21',
+                  ServiceEnd: '2025-05-03',
+                },
+              ],
+              PartyParliamentaryService: [
+                {
+                  DateStart: '2022-05-21',
+                  DateEnd: '2025-05-03',
+                  SecondaryService: [
+                    { ValueID: 4, DateStart: '2022-05-21', DateEnd: '2025-05-03' },
+                  ],
+                },
+              ],
+            },
+          ].map((row) => handbookEntities.individuals.parse(row)),
+          ministryrecords: [],
+          shadowministryrecords: [],
+          parties: [
+            { pID: 1, Name: 'Australian Labor Party', Abbrev: 'ALP' },
+            { pID: 4, Name: 'Liberal Party of Australia', Abbrev: 'LIB' },
+            { pID: 19, Name: 'Independent', Abbrev: 'IND' },
+          ],
+          electorates: [
+            {
+              Electorate: 'Grayndler',
+              State: 'New South Wales',
+              Established: '1949',
+              Ceased: null,
+            },
+            { Electorate: 'Higgins', State: 'Victoria', Established: '1949', Ceased: '2025' },
+            {
+              Electorate: 'Wentworth',
+              State: 'New South Wales',
+              Established: '1901',
+              Ceased: null,
+            },
+          ],
+          states: [
+            { Name: 'New South Wales', Abbrev: 'NSW' },
+            { Name: 'Victoria', Abbrev: 'Vic' },
+          ],
+          parliaments: [
+            { PID: 47, DateElection: '2022-05-21' },
+            { PID: 48, DateElection: '2025-05-03' },
+          ],
+        },
+        new Map(),
+      ),
+      version: 1 as const,
+      normalization_revision: memberNormalizationRevision,
+      fetched_at: '2026-12-07T04:00:00Z',
+      refresh_day: '2099-01-01',
+      upstream_refresh: [],
+    };
+    const snapshot = new MemberSnapshot(data);
+
+    // Re-elected sitting members whose open row begins in P48 are included for P47.
+    expect(snapshot.search({ sitting_now: true, parliament: 47 }).map((row) => row.phid)).toEqual([
+      'R36',
+      '290544',
+      '286042',
+    ]);
+    expect(
+      snapshot
+        .search({ name: 'Albanese', sitting_now: true, parliament: 47 })
+        .map((row) => row.phid),
+    ).toEqual(['R36']);
+
+    // House change between P47 and P48: house + electorate + parliament match the same P47 row.
+    expect(
+      snapshot
+        .search({
+          sitting_now: true,
+          parliament: 47,
+          house: 'representatives',
+          electorate: 'Higgins',
+        })
+        .map((row) => row.phid),
+    ).toEqual(['290544']);
+    expect(snapshot.search({ sitting_now: true, parliament: 47, house: 'senate' })).toEqual([]);
+    expect(
+      snapshot
+        .search({ sitting_now: true, parliament: 48, house: 'senate' })
+        .map((row) => row.phid),
+    ).toEqual(['290544']);
+
+    // Party change between P47 and P48: dated party respects parliamentBounds on the P47 row.
+    expect(
+      snapshot.search({ sitting_now: true, parliament: 47, party: 'IND' }).map((row) => row.phid),
+    ).toEqual(['286042']);
+    expect(snapshot.search({ sitting_now: true, parliament: 47, party: 'LIB' })).toEqual([]);
+    expect(
+      snapshot.search({ sitting_now: true, parliament: 48, party: 'LIB' }).map((row) => row.phid),
+    ).toEqual(['286042']);
+
+    // Regression: sitting_now without parliament still narrows to the open row and Canberra today.
+    expect(
+      snapshot.search({ sitting_now: true, house: 'representatives', electorate: 'Higgins' }),
+    ).toEqual([]);
+    expect(snapshot.search({ sitting_now: true, party: 'LIB' }).map((row) => row.phid)).toEqual([
+      '286042',
+    ]);
+    expect(snapshot.search({ sitting_now: true, party: 'IND' })).toEqual([]);
+
+    // Regression: sitting_now: false with parliament remains unchanged.
+    expect(
+      snapshot
+        .search({ sitting_now: false, parliament: 47, house: 'representatives', party: 'LIB' })
+        .map((row) => row.phid),
+    ).toEqual(['FORMER47']);
+  });
+
   it('returns joined search rows and lookup aliases on both response surfaces', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'auparl-member-joins-'));
     try {
