@@ -3,8 +3,17 @@ import { isDeepStrictEqual } from 'node:util';
 import type { SittingDay, Venue } from './types.js';
 import { type Element, elements, xmlRoot, xmlText } from './xml.js';
 
+/**
+ * openaustralia-parser builds each heading with strip_tags, which deletes line breaks rather than
+ * spacing them, so a break inside an origxml title (`N<inline>o</inline>⏎<inline>. 3)`) joins.
+ */
 const foldTitle = (title: string): string =>
-  title.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ').trim();
+  title
+    .replace(/[\r\n]/gu, '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\s+/gu, ' ')
+    .trim();
 
 // OpenAustralia's HansardRewriter runs on sittings from 2011-05-10 onward.
 const REWRITER_START_DATE = '2011-05-10';
@@ -41,7 +50,12 @@ export function matchesParsedSitting(parsed: SittingDay, verified: SittingDay): 
   return isDeepStrictEqual(parsed, applyHouseVenue(verified));
 }
 
-/** Extracts folded primary and cognate titles from a debate, or null if debateinfo is malformed. */
+/**
+ * Folds a debate's `[...primaries, ...cognates]` title tuple, or null if debateinfo is malformed.
+ * Every direct `debateinfo > title` is a primary part in source order, as openaustralia-parser joins
+ * them with `; ` before appending cognate titles. No primary title, or a part that folds empty, is
+ * malformed.
+ */
 function debateTitles(debate: Element): string[] | null {
   const info = elements(debate.children, 'debateinfo');
   const primary = elements(
@@ -53,7 +67,7 @@ function debateTitles(debate: Element): string[] | null {
     .flatMap(({ children }) => elements(children, 'cognateinfo'))
     .flatMap(({ children }) => elements(children, 'title'));
   const titles = [...primary, ...cognates].map(({ children }) => foldTitle(xmlText(children)));
-  return primary.length === 1 && titles.every(Boolean) ? titles : null;
+  return primary.length > 0 && titles.every(Boolean) ? titles : null;
 }
 
 function sameTuple(left: readonly string[], right: readonly string[]): boolean {

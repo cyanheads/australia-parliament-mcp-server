@@ -379,7 +379,7 @@ describe('parseSitting', () => {
     );
     expect(zeroEmitting.venue_known).toBe(false);
 
-    // Malformed <debateinfo> (empty title or duplicate primary title) stays unresolved.
+    // Malformed <debateinfo> (an empty title) stays unresolved.
     const badInfoEmpty = parseSitting(
       { house: 'representatives', date: joinDate },
       makeDay(joinDate, ['CHAMBER ITEM', 'BILLS']),
@@ -392,6 +392,7 @@ describe('parseSitting', () => {
     );
     expect(badInfoEmpty.venue_known).toBe(false);
 
+    // Two primary titles fold to the tuple [BILLS, EXTRA], which the one-part heading BILLS does not match.
     const badInfoDuplicate = parseSitting(
       { house: 'representatives', date: joinDate },
       makeDay(joinDate, ['CHAMBER ITEM', 'BILLS']),
@@ -415,5 +416,137 @@ describe('parseSitting', () => {
       ),
     );
     expect(distinctCognates.venue_known).toBe(false);
+  });
+
+  describe('House venue title folding', () => {
+    /**
+     * Parses a pre-2011 House day whose trailing major headings each pair with one emitting Main
+     * Committee debate. Headings carry the scrapedxml writer's edge whitespace; `debateInfo` is the
+     * inner XML of the debate's `<debateinfo>`.
+     */
+    const mainCommitteeDay = (
+      dayDate: string,
+      trailing: [heading: string, debateInfo: string][],
+    ) => {
+      const prefix = `uk.org.publicwhip/debate/${dayDate}`;
+      const headings = ['CHAMBER ITEM', ...trailing.map(([heading]) => heading)]
+        .map(
+          (heading, index) =>
+            `<major-heading id="${prefix}.${index + 1}.0">\n${heading} </major-heading><speech id="${prefix}.${index + 1}.1" nospeaker="true"><p>Text ${index}.</p></speech>`,
+        )
+        .join('');
+      const debates = trailing
+        .map(([, info]) => `<debate><debateinfo>${info}</debateinfo><speech/></debate>`)
+        .join('');
+      return parseSitting(
+        { house: 'representatives', date: dayDate },
+        `<debates date="${dayDate}" proof="0" url="https://www.aph.gov.au/hansard/example">${headings}</debates>`,
+        `<hansard><session.header><chamber>HOUSE OF REPS</chamber><date>${dayDate}</date></session.header><chamber.xscript><business.start/></chamber.xscript><maincomm.xscript>${debates}</maincomm.xscript></hansard>`,
+      );
+    };
+    const venues = (day: ReturnType<typeof parseSitting>) => ({
+      known: day.venue_known,
+      headings: day.headings.map(({ venue }) => venue),
+      speeches: day.speeches.map(({ venue }) => venue),
+    });
+    const splitAfterChamberItem = (count: number) => {
+      const second = Array.from({ length: count }, () => 'federation_chamber');
+      return {
+        known: true,
+        headings: ['chamber', ...second],
+        speeches: ['chamber', ...second],
+      };
+    };
+
+    it('matches a title whose line break sits beside a space (2008-05-13 shape)', () => {
+      const day = mainCommitteeDay('2008-05-13', [
+        [
+          'Appropriation  (Parliamentary Departments) Bill (No. 1) 2008-2009',
+          '<title>\n<title>Appropriation<inline font-size="8pt"> </inline>\n<inline font-size="8pt"> (Parliamentary Departments) Bill (No. 1) 2008-2009</inline>\n</title>\n</title>',
+        ],
+      ]);
+      expect(venues(day)).toEqual(splitAfterChamberItem(1));
+    });
+
+    /**
+     * The parser's strip_tags deletes the raw line feed but keeps an encoded carriage return, so the
+     * CRLF heading carries the CR the title's `&#13;` decodes to.
+     */
+    it.each([
+      ['LF', '\n', ''],
+      ['CRLF', '&#13;\n', '&#13;'],
+    ])(
+      'deletes a %s line break inside a split primary and cognate bill number (2007-02-14 shape)',
+      (_name, lineBreak, headingBreak) => {
+        const title = (number: number) =>
+          `<title>\n<title>Appropriation Bill (N<inline font-size="8pt">o</inline>${lineBreak}<inline font-size="8pt">. ${number}) 2006-2007</inline>\n</title>\n</title>`;
+        const day = mainCommitteeDay('2007-02-14', [
+          ['STATEMENTS BY MEMBERS', '<title>STATEMENTS BY MEMBERS</title>'],
+          [
+            `Appropriation Bill (No${headingBreak}. 3) 2006-2007; Appropriation Bill (No${headingBreak}. 4) 2006-2007`,
+            `${title(3)}<cognate><para>Cognate bill:</para><cognateinfo>${title(4)}</cognateinfo></cognate>`,
+          ],
+        ]);
+        expect(venues(day)).toEqual(splitAfterChamberItem(2));
+      },
+    );
+
+    it('matches a three-title cognate tuple split before each bill number (2009-06-02 shape)', () => {
+      const title = (bill: string, number: number) =>
+        `<title>\n<title>${bill} (<inline font-size="8pt">NO</inline>\n<inline font-size="8pt">. ${number}) 2009-2010</inline>\n</title>\n</title>`;
+      const day = mainCommitteeDay('2009-06-02', [
+        ['CONSTITUENCY STATEMENTS', '<title>CONSTITUENCY STATEMENTS</title>'],
+        [
+          'Appropriation Bill (NO. 1) 2009-2010; Appropriation Bill (NO. 2) 2009-2010; Appropriation (Parliamentary Departments) Bill (NO. 1) 2009-2010',
+          `${title('Appropriation Bill', 1)}<cognate><para>Cognate bills:</para><cognateinfo>${title('Appropriation Bill', 2)}</cognateinfo></cognate><cognate><cognateinfo>${title('Appropriation (Parliamentary Departments) Bill', 1)}</cognateinfo></cognate>`,
+        ],
+      ]);
+      expect(venues(day)).toEqual(splitAfterChamberItem(2));
+    });
+
+    it('joins words a line break separates, as the parsed heading does (2011-03-24 shape)', () => {
+      const day = mainCommitteeDay('2011-03-24', [
+        [
+          'Military Rehabilitation and Compensation Amendment (MRCASupplement) Bill 2011',
+          '<title>\n<title>Military Rehabilitation and Compensation Amendment (M<inline font-size="8pt">RCA</inline>\n<inline font-size="8pt">Supplement) Bill 2011</inline>\n</title>\n</title>',
+        ],
+      ]);
+      expect(venues(day)).toEqual(splitAfterChamberItem(1));
+    });
+
+    it('joins two primary titles in order, the second split across nested inline runs (2010-10-27 shape)', () => {
+      const day = mainCommitteeDay('2010-10-27', [
+        ['CONSTITUENCY STATEMENTS', '<title>CONSTITUENCY STATEMENTS</title>'],
+        [
+          'THERAPEUTIC GOODS AMENDMENT (2010 MEASURES; No. 1) Bill 2010',
+          '<title>THERAPEUTIC GOODS AMENDMENT (2010 MEASURES</title>\n<title>\n<title>No<inline font-size="8pt">. 1) Bill 2010</inline>\n</title>\n</title>',
+        ],
+      ]);
+      expect(venues(day)).toEqual(splitAfterChamberItem(2));
+    });
+
+    it('places every primary title before the cognates, wherever a cognate sits in debateinfo', () => {
+      const day = mainCommitteeDay('2007-09-19', [
+        [
+          'TAX LAWS AMENDMENT (2007 MEASURES; No. 5) Bill 2007; Companion Bill 2007',
+          '<title>TAX LAWS AMENDMENT (2007 MEASURES</title><cognate><cognateinfo><title>Companion Bill 2007</title></cognateinfo></cognate><title>No. 5) Bill 2007</title>',
+        ],
+      ]);
+      expect(venues(day)).toEqual(splitAfterChamberItem(1));
+    });
+
+    it('leaves the split unknown when debateinfo has cognate titles but no primary title', () => {
+      const day = mainCommitteeDay('2007-09-19', [
+        [
+          'Companion Bill 2007',
+          '<cognate><cognateinfo><title>Companion Bill 2007</title></cognateinfo></cognate>',
+        ],
+      ]);
+      expect(venues(day)).toEqual({
+        known: false,
+        headings: [null, null],
+        speeches: [null, null],
+      });
+    });
   });
 });
