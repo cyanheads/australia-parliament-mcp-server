@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { memberDataSchema } from '@/services/members/member-types.js';
+import { MemberSnapshot } from '@/services/members/member-snapshot.js';
+import { type MemberData, memberDataSchema } from '@/services/members/member-types.js';
 import { MembersService } from '@/services/members/members-service.js';
 import {
   createParliamentSources,
@@ -432,5 +433,389 @@ describe('member snapshot', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(errorLog).not.toHaveBeenCalled();
+  });
+
+  it('loads and refreshes endpointservice from both the OData envelope and a bare array', async () => {
+    const odataEnvelope = {
+      '@odata.context': 'https://handbookapi.aph.gov.au/api/$metadata#EndpointService',
+      value: [
+        {
+          Name: 'Individuals',
+          RecordCount: 1882,
+          DateStart: '2026-12-01T01:00:48+11:00',
+          DateEnd: '2026-12-01T01:05:11+11:00',
+        },
+        {
+          Name: 'Ministries',
+          RecordCount: 4658,
+          DateStart: '2026-12-01T01:00:18+11:00',
+          DateEnd: '2026-12-01T01:00:48+11:00',
+        },
+      ],
+    };
+    const fetch = stubFetch();
+    vi.setSystemTime(new Date('2026-12-01T04:00:00Z'));
+    routes.set(
+      `${handbookUrl}endpointservice`,
+      () =>
+        new Response(JSON.stringify(odataEnvelope), {
+          status: 200,
+          headers: {
+            'content-type':
+              'application/json; odata.metadata=minimal; odata.streaming=true; charset=utf-8',
+          },
+        }),
+    );
+
+    const cold = await new MembersService(cache).snapshot(request());
+    expect(cold.notices).toEqual([]);
+    expect(cold.upstream_refresh).toEqual([
+      { entity: 'Individuals', refreshed_at: '2026-12-01T01:05:11+11:00' },
+      { entity: 'Ministries', refreshed_at: '2026-12-01T01:00:48+11:00' },
+    ]);
+    expect(JSON.parse(await readFile(cache, 'utf8'))).toMatchObject({
+      refresh_day: '2026-12-01',
+      upstream_refresh: [
+        { entity: 'Individuals', refreshed_at: '2026-12-01T01:05:11+11:00' },
+        { entity: 'Ministries', refreshed_at: '2026-12-01T01:00:48+11:00' },
+      ],
+    });
+
+    // Advance past 03:00 UTC the next day so the cached snapshot is stale, and refresh via OData envelope.
+    vi.setSystemTime(new Date('2026-12-02T04:00:00Z'));
+    routes.set(`${handbookUrl}endpointservice`, () =>
+      Response.json({
+        '@odata.context': 'https://handbookapi.aph.gov.au/api/$metadata#EndpointService',
+        value: [{ Name: 'Individuals', DateEnd: '2026-12-02T01:05:11+11:00' }],
+      }),
+    );
+    const refreshed = await new MembersService(cache).snapshot(request());
+    expect(refreshed.notices).toEqual([]);
+    expect(refreshed.fetched_at).toBe('2026-12-02T04:00:00.000Z');
+    expect(refreshed.upstream_refresh).toEqual([
+      { entity: 'Individuals', refreshed_at: '2026-12-02T01:05:11+11:00' },
+    ]);
+    expect(JSON.parse(await readFile(cache, 'utf8'))).toMatchObject({
+      refresh_day: '2026-12-02',
+      upstream_refresh: [{ entity: 'Individuals', refreshed_at: '2026-12-02T01:05:11+11:00' }],
+    });
+
+    // Bare-array compatibility remains supported on refresh.
+    vi.setSystemTime(new Date('2026-12-03T04:00:00Z'));
+    routes.set(`${handbookUrl}endpointservice`, () =>
+      Response.json([{ Name: 'individuals', DateEnd: '2026-12-03T02:06:00Z' }]),
+    );
+    const bare = await new MembersService(cache).snapshot(request());
+    expect(bare.notices).toEqual([]);
+    expect(bare.upstream_refresh).toEqual([
+      { entity: 'individuals', refreshed_at: '2026-12-03T02:06:00Z' },
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(routes.size * 3);
+  });
+
+  it('rejects empty, non-object/non-array, invalid JSON and malformed endpointservice payloads as non-retryable upstream_format', async () => {
+    const errorLog = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    for (const [label, body] of [
+      ['invalid JSON', '{broken'],
+      ['empty bare array', '[]'],
+      ['empty OData value array', JSON.stringify({ '@odata.context': 'ctx', value: [] })],
+      ['empty object', '{}'],
+      ['null payload', 'null'],
+      ['string payload', JSON.stringify('individuals')],
+      ['non-array OData value', JSON.stringify({ value: 'individuals' })],
+      ['bare row missing Name', JSON.stringify([{ DateEnd: '2026-12-01T01:05:11+11:00' }])],
+      ['bare row missing DateEnd', JSON.stringify([{ Name: 'Individuals' }])],
+      [
+        'OData row missing Name',
+        JSON.stringify({ value: [{ DateEnd: '2026-12-01T01:05:11+11:00' }] }),
+      ],
+      ['OData row missing DateEnd', JSON.stringify({ value: [{ Name: 'Individuals' }] })],
+      [
+        'OData row non-string Name',
+        JSON.stringify({ value: [{ Name: 123, DateEnd: '2026-12-01T01:05:11+11:00' }] }),
+      ],
+    ] as const) {
+      errorLog.mockClear();
+      let calls = 0;
+      routes.set(`${handbookUrl}endpointservice`, () => {
+        calls++;
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'application/json; odata.metadata=minimal' },
+        });
+      });
+      stubFetch();
+      await expect(new MembersService(cache).snapshot(request()), label).rejects.toMatchObject({
+        data: { reason: 'upstream_format', retryable: false },
+      });
+      expect(calls, label).toBe(1);
+      expect(errorLog, label).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('partitions adjacent same-house transition days, closes stale open terms, and isolates cross-house boundaries in serviceAtDate', () => {
+    const data: MemberData = {
+      version: 1,
+      fetched_at: '2026-12-13T00:00:00.000Z',
+      refresh_day: '2026-12-13',
+      upstream_refresh: [],
+      references: { parties: [], electorates: [], states: [], parliaments: [] },
+      members: [
+        {
+          phid: '300707',
+          person_id: 'person/11007',
+          name: 'Fatima Payman',
+          party: 'Australia’s Voice',
+          abbreviation: null,
+          houses: ['senate'],
+          electorate: null,
+          state: 'Western Australia',
+          from: '2022-07-01',
+          until: null,
+          sitting_now: true,
+          handbook_available: true,
+          given_name: 'Fatima',
+          family_name: 'Payman',
+          preferred_name: null,
+          middle_names: null,
+          birth: null,
+          death: null,
+          parliaments: [47, 48],
+          service: [
+            {
+              house: 'senate',
+              electorate: null,
+              state: 'Western Australia',
+              from: '2022-07-01',
+              until: null,
+              parliaments: [47, 48],
+            },
+          ],
+          party_service: [],
+          positions: [],
+          ministries: [],
+          shadow_ministries: [],
+          occupations: [],
+          qualifications: [],
+          // Deliberately newest-first to verify chronological sorting is order-independent.
+          seat_terms: [
+            {
+              id: 'lord/100958',
+              person_id: 'person/11007',
+              house: 'senate',
+              electorate: null,
+              state: 'Western Australia',
+              from: '2024-10-09',
+              until: null,
+              party: 'Australia’s Voice',
+              office_code: null,
+              start_reason: 'changed_party',
+              end_reason: 'still_in_office',
+            },
+            {
+              id: 'lord/100953',
+              person_id: 'person/11007',
+              house: 'senate',
+              electorate: null,
+              state: 'Western Australia',
+              from: '2024-07-04',
+              until: '2024-10-09',
+              party: 'Independent',
+              office_code: null,
+              start_reason: 'changed_party',
+              end_reason: 'changed_party',
+            },
+            {
+              id: 'lord/100936',
+              person_id: 'person/11007',
+              house: 'senate',
+              electorate: null,
+              state: 'Western Australia',
+              from: '2022-07-01',
+              until: '2024-07-04',
+              party: 'Australian Labor Party',
+              office_code: null,
+              start_reason: 'general_election',
+              end_reason: 'changed_party',
+            },
+          ],
+        },
+        {
+          phid: '100851P',
+          person_id: 'person/10851',
+          name: 'Stale Open Senator',
+          party: 'Liberal Party of Australia',
+          abbreviation: 'LIB',
+          houses: ['senate'],
+          electorate: null,
+          state: 'Tasmania',
+          from: '2016-07-02',
+          until: '2026-11-25',
+          sitting_now: false,
+          handbook_available: true,
+          given_name: 'Stale',
+          family_name: 'Senator',
+          preferred_name: null,
+          middle_names: null,
+          birth: null,
+          death: null,
+          parliaments: [45, 46, 47],
+          service: [
+            {
+              house: 'senate',
+              electorate: null,
+              state: 'Tasmania',
+              from: '2016-07-02',
+              until: '2026-11-25',
+              parliaments: [45, 46, 47],
+            },
+          ],
+          party_service: [],
+          positions: [],
+          ministries: [],
+          shadow_ministries: [],
+          occupations: [],
+          qualifications: [],
+          seat_terms: [
+            {
+              id: 'lord/100851',
+              person_id: 'person/10851',
+              house: 'senate',
+              electorate: null,
+              state: 'Tasmania',
+              from: '2016-07-02',
+              until: null,
+              party: 'Liberal Party of Australia',
+              office_code: null,
+              start_reason: 'general_election',
+              end_reason: 'still_in_office',
+            },
+          ],
+        },
+        {
+          phid: '10983P',
+          person_id: 'person/10983',
+          name: 'Cross House Member',
+          party: 'Australian Labor Party',
+          abbreviation: 'ALP',
+          houses: ['representatives', 'senate'],
+          electorate: 'Higgins',
+          state: 'Victoria',
+          from: '2022-05-21',
+          until: null,
+          sitting_now: true,
+          handbook_available: true,
+          given_name: 'Cross',
+          family_name: 'Member',
+          preferred_name: null,
+          middle_names: null,
+          birth: null,
+          death: null,
+          parliaments: [47, 48],
+          service: [
+            {
+              house: 'representatives',
+              electorate: 'Higgins',
+              state: 'Victoria',
+              from: '2022-05-21',
+              until: '2025-05-03',
+              parliaments: [47],
+            },
+            {
+              house: 'senate',
+              electorate: null,
+              state: 'Victoria',
+              from: '2025-05-03',
+              until: null,
+              parliaments: [48],
+            },
+          ],
+          party_service: [],
+          positions: [],
+          ministries: [],
+          shadow_ministries: [],
+          occupations: [],
+          qualifications: [],
+          seat_terms: [
+            {
+              id: 'member/795',
+              person_id: 'person/10983',
+              house: 'representatives',
+              electorate: 'Higgins',
+              state: 'Victoria',
+              from: '2022-05-21',
+              until: '2025-05-03',
+              party: 'Australian Labor Party',
+              office_code: null,
+              start_reason: 'general_election',
+              end_reason: 'general_election',
+            },
+            {
+              id: 'lord/100961',
+              person_id: 'person/10983',
+              house: 'senate',
+              electorate: null,
+              state: 'Victoria',
+              from: '2025-05-03',
+              until: null,
+              party: 'Australian Labor Party',
+              office_code: null,
+              start_reason: 'general_election',
+              end_reason: 'still_in_office',
+            },
+          ],
+        },
+      ],
+    };
+    const snapshot = new MemberSnapshot(data);
+    const term1 = snapshot.resolveMember('lord/100936');
+    const term2 = snapshot.resolveMember('lord/100953');
+    const term3 = snapshot.resolveMember('lord/100958');
+    const person = snapshot.resolveMember('300707');
+    if (!term1 || !term2 || !term3 || !person) throw new Error('Missing resolved Payman terms');
+
+    // Same-house transition day belongs exclusively to the later-starting term.
+    expect(snapshot.serviceAtDate(term1, 'senate', '2024-07-03')).toBe(true);
+    expect(snapshot.serviceAtDate(term1, 'senate', '2024-07-04')).toBe(false);
+    expect(snapshot.serviceAtDate(term2, 'senate', '2024-07-03')).toBe(false);
+    expect(snapshot.serviceAtDate(term2, 'senate', '2024-07-04')).toBe(true);
+    expect(snapshot.serviceAtDate(term2, 'senate', '2024-08-13')).toBe(true);
+    expect(snapshot.serviceAtDate(term2, 'senate', '2024-10-08')).toBe(true);
+    expect(snapshot.serviceAtDate(term2, 'senate', '2024-10-09')).toBe(false);
+    expect(snapshot.serviceAtDate(term3, 'senate', '2024-10-08')).toBe(false);
+    expect(snapshot.serviceAtDate(term3, 'senate', '2024-10-09')).toBe(true);
+    // Person-level selector still serves on both transition days.
+    expect(snapshot.serviceAtDate(person, 'senate', '2024-07-04')).toBe(true);
+    expect(snapshot.serviceAtDate(person, 'senate', '2024-10-09')).toBe(true);
+
+    // Stale open term closes at member.until when !sitting_now.
+    const stale = snapshot.resolveMember('lord/100851');
+    if (!stale) throw new Error('Missing stale open senator');
+    expect(snapshot.serviceAtDate(stale, 'senate', '2026-11-25')).toBe(true);
+    expect(snapshot.serviceAtDate(stale, 'senate', '2026-11-26')).toBe(false);
+
+    // Cross-house same-day transition does NOT clip the prior house term.
+    const rep = snapshot.resolveMember('member/795');
+    const sen = snapshot.resolveMember('lord/100961');
+    if (!rep || !sen) throw new Error('Missing cross-house terms');
+    expect(snapshot.serviceAtDate(rep, 'representatives', '2025-05-03')).toBe(true);
+    expect(snapshot.serviceAtDate(rep, 'senate', '2025-05-03')).toBe(false);
+    expect(snapshot.serviceAtDate(sen, 'senate', '2025-05-03')).toBe(true);
+    expect(snapshot.serviceAtDate(sen, 'representatives', '2025-05-03')).toBe(false);
+
+    // seatTermScope exposes the exact partitioned windows and same-house sibling IDs.
+    expect(snapshot.seatTermScope('lord/100953')).toEqual({
+      id: 'lord/100953',
+      house: 'senate',
+      window: { from: '2024-07-04', until: '2024-10-09', exclusive: true },
+      otherSameHouseTermIds: ['lord/100958', 'lord/100936'],
+    });
+    expect(snapshot.seatTermScope('lord/100851')).toEqual({
+      id: 'lord/100851',
+      house: 'senate',
+      window: { from: '2016-07-02', until: '2026-11-25', exclusive: false },
+      otherSameHouseTermIds: [],
+    });
+    expect(snapshot.seatTermScope('member/795')?.otherSameHouseTermIds).toEqual([]);
   });
 });

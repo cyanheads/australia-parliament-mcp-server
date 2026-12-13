@@ -79,10 +79,13 @@ export const handbookEntities = {
   }),
 };
 
-/** This Handbook service is a plain array, separate from OData collections. */
-export const endpointServiceSchema = z
-  .array(z.object({ Name: z.string(), DateEnd: z.string() }))
-  .min(1);
+const endpointServiceRows = z.array(z.object({ Name: z.string(), DateEnd: z.string() })).min(1);
+
+/** Handbook endpointservice accepts either an OData value envelope or a bare array. */
+export const endpointServiceSchema = z.union([
+  endpointServiceRows,
+  z.object({ value: endpointServiceRows }).transform(({ value }) => value),
+]);
 
 type Handbook = { [K in keyof typeof handbookEntities]: z.infer<(typeof handbookEntities)[K]>[] };
 type References = MemberData['references'];

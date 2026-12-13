@@ -23,8 +23,12 @@ export const searchDivisionsTool = tool('auparl_search_divisions', {
   annotations,
   input: z.object({
     house: optionalField(HouseSchema).describe('Restrict the search to one house.'),
-    from: optionalField(z.string().trim()).describe('Inclusive first sitting date (YYYY-MM-DD).'),
-    until: optionalField(z.string().trim()).describe('Inclusive last sitting date (YYYY-MM-DD).'),
+    from: optionalField(z.string().trim()).describe(
+      'Inclusive first sitting date (YYYY-MM-DD, e.g. 2023-06-19; use auparl_list_reference topic sitting_days to find sitting dates).',
+    ),
+    until: optionalField(z.string().trim()).describe(
+      'Inclusive last sitting date (YYYY-MM-DD, e.g. 2023-06-19; use auparl_list_reference topic sitting_days to find sitting dates).',
+    ),
     bill: optionalField(z.string().trim()).describe(
       'ParlInfo bill ID, ignoring case, or whole words (with optional trailing * prefix) in one bill title.',
     ),

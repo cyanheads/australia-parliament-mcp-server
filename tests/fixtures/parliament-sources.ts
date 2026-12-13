@@ -115,7 +115,10 @@ export function createParliamentSources(): Map<string, () => Response> {
     { PID: 46, DateElection: '2019-05-18' },
   ]);
   routes.set(`${handbookUrl}endpointservice`, () =>
-    Response.json([{ Name: 'individuals', DateEnd: '2026-11-26T02:06:00Z' }]),
+    Response.json({
+      '@odata.context': `${handbookUrl}$metadata#EndpointService`,
+      value: [{ Name: 'individuals', DateEnd: '2026-11-26T02:06:00Z' }],
+    }),
   );
 
   const prefix = 'uk.org.publicwhip/';

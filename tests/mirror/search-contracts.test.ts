@@ -7,9 +7,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getMemberTool } from '@/mcp-server/tools/definitions/get-member.tool.js';
 import { searchDivisionsTool } from '@/mcp-server/tools/definitions/search-divisions.tool.js';
 import { searchSpeechesTool } from '@/mcp-server/tools/definitions/search-speeches.tool.js';
-import { handbookUrl } from '../fixtures/parliament-sources.js';
+import type { MemberHistory } from '@/services/members/member-types.js';
+import { getMembersService } from '@/services/members/members-service.js';
+import { overlapsLoadedCoverage } from '@/services/mirror/member-activity.js';
+import { searchDivisions, searchSpeeches } from '@/services/mirror/mirror-reader.js';
+import { handbookUrl, membersUrl } from '../fixtures/parliament-sources.js';
 import { dayUrl, sittingXml } from '../hansard/fixtures.js';
-import { earlyHouse, lateHouse, parsedHouse, senateDay, setupArchive } from './archive-setup.js';
+import {
+  earlyHouse,
+  lateHouse,
+  parsedHouse,
+  parsedSenate,
+  senateDay,
+  setupArchive,
+} from './archive-setup.js';
 
 type ContractResult = Awaited<ReturnType<typeof runToolContract>>;
 
@@ -694,22 +705,605 @@ describe('parliament mirror tool contracts', () => {
     expect(covidBill.structuredContent).toMatchObject({ total: 1 });
   });
 
-  it('returns zero rows for punctuation-only and malformed wildcard heading and bill filters', async () => {
-    await archive.mirror.runSync({ mode: 'init' });
+  it('returns zero rows with field-specific syntax notices for malformed heading and bill filters', async () => {
+    // Malformed filters still honor mirror_initializing before returning an empty page.
     for (const [tool, filter] of [
-      [searchSpeechesTool, { heading: '???' }],
-      [searchSpeechesTool, { heading: '*' }],
-      [searchSpeechesTool, { bill: '*port' }],
-      [searchSpeechesTool, { bill: 'a*b' }],
-      [searchDivisionsTool, { heading: 'no.*' }],
-      [searchDivisionsTool, { heading: 'port *' }],
-      [searchDivisionsTool, { bill: 'foo-\u0301*' }],
-      [searchDivisionsTool, { bill: '???' }],
+      [searchSpeechesTool, { heading: 'bill**' }],
+      [searchDivisionsTool, { heading: 'Third*Reading' }],
+    ] as const) {
+      assertError(
+        await runToolContract(tool, filter),
+        JsonRpcErrorCode.ServiceUnavailable,
+        'mirror_initializing',
+      );
+    }
+
+    await archive.mirror.runSync({ mode: 'init' });
+
+    // End-to-end tool contract round-trips (real SQLite worker + content[]/structuredContent parity).
+    for (const [tool, filter, fieldPattern, example] of [
+      [
+        searchDivisionsTool,
+        { heading: 'Third*Reading', limit: 1 },
+        /heading.*Third Read\*/iu,
+        'Third Read*',
+      ],
+      [
+        searchSpeechesTool,
+        { heading: 'bill**', limit: 1 },
+        /heading.*Third Read\*/iu,
+        'Third Read*',
+      ],
+      [
+        searchDivisionsTool,
+        { bill: 'Third*Reading', limit: 1 },
+        /bill.*r7554.*Third Read\*/iu,
+        'r7554',
+      ],
+      [
+        searchSpeechesTool,
+        { bill: 'foo-\u0301*', limit: 1 },
+        /bill.*r7554.*Third Read\*/iu,
+        'r7554',
+      ],
     ] as const) {
       const res = await runToolContract(tool, filter);
       roundTrip(res);
-      expect(res.structuredContent).toMatchObject({ total: 0, rows: [] });
+      expect(res.structuredContent).toMatchObject({
+        total: 0,
+        rows: [],
+        next_offset: null,
+        notices: [expect.stringMatching(fieldPattern)],
+      });
+      expect(contentText(res)).toContain(example);
     }
+
+    // Exhaustive matrix of every shape rejected by compileTokenFilter across both fields and both searches.
+    const members = await getMembersService().snapshot(AbortSignal.timeout(5_000));
+    const latestLoaded = { representatives: lateHouse, senate: senateDay };
+    const captureReader = {
+      async read(query: unknown) {
+        // Confirm malformed filters compile to WHERE 0 and never broaden into a browse.
+        if (query && typeof query === 'object' && 'count' in query) {
+          const sql = String((query as { count: [string] }).count[0]);
+          expect(sql).toMatch(/\bWHERE\b.*\b0\b/u);
+        }
+        return { state: 'ready' as const, rows: [], total: 0, unknown: 0, latestLoaded };
+      },
+      async close() {},
+    };
+    const rejectedShapes = [
+      '???',
+      '---',
+      '*',
+      '*port',
+      'a*b',
+      'Third*Reading',
+      'bill**',
+      'no.*',
+      'port *',
+      'foo-\u0301*',
+    ];
+    for (const value of rejectedShapes) {
+      for (const search of [searchSpeeches, searchDivisions] as const) {
+        const headingRes = await search(
+          captureReader,
+          { heading: value, limit: 1, offset: 0 },
+          members,
+        );
+        expect(headingRes, `heading=${value}`).toMatchObject({
+          total: 0,
+          rows: [],
+          next_offset: null,
+          notices: [expect.stringMatching(/heading.*Third Read\*/iu)],
+        });
+        const billRes = await search(captureReader, { bill: value, limit: 1, offset: 0 }, members);
+        expect(billRes, `bill=${value}`).toMatchObject({
+          total: 0,
+          rows: [],
+          next_offset: null,
+          notices: [expect.stringMatching(/bill.*r7554.*Third Read\*/iu)],
+        });
+      }
+    }
+
+    // Both heading and bill malformed in one call reports both fields and preserves coverage notices.
+    for (const tool of [searchSpeechesTool, searchDivisionsTool] as const) {
+      const both = await runToolContract(tool, {
+        heading: 'Third*Reading',
+        bill: 'bill**',
+        from: '2005-01-01',
+        limit: 1,
+      });
+      roundTrip(both);
+      expect(both.structuredContent).toMatchObject({
+        total: 0,
+        rows: [],
+        next_offset: null,
+        notices: expect.arrayContaining([
+          expect.stringContaining('2006-02-07'),
+          expect.stringMatching(/heading.*Third Read\*/iu),
+          expect.stringMatching(/bill.*r7554/iu),
+        ]),
+      });
+    }
+
+    // Unresolved speaker/member early returns still surface malformed heading/bill notices.
+    const unresolvedSpeech = await runToolContract(searchSpeechesTool, {
+      speaker: 'Missing Person',
+      heading: 'bill**',
+    });
+    roundTrip(unresolvedSpeech);
+    expect(unresolvedSpeech.structuredContent).toMatchObject({
+      total: 0,
+      rows: [],
+      next_offset: null,
+      notices: expect.arrayContaining([
+        expect.stringContaining('No member matched'),
+        expect.stringMatching(/heading.*Third Read\*/iu),
+      ]),
+    });
+    const unresolvedDiv = await runToolContract(searchDivisionsTool, {
+      member: 'Missing Person',
+      bill: 'Third*Reading',
+    });
+    roundTrip(unresolvedDiv);
+    expect(unresolvedDiv.structuredContent).toMatchObject({
+      total: 0,
+      rows: [],
+      next_offset: null,
+      notices: expect.arrayContaining([
+        expect.stringContaining('No member matched'),
+        expect.stringMatching(/bill.*r7554/iu),
+      ]),
+    });
+
+    // Valid zero-hit, valid ParlInfo bill ID, valid words with stray punctuation, and blank omission emit no malformed notice.
+    for (const tool of [searchSpeechesTool, searchDivisionsTool] as const) {
+      const validZeroHeading = await runToolContract(tool, { heading: 'UnrelatedHeadingWord' });
+      roundTrip(validZeroHeading);
+      expect(validZeroHeading.structuredContent).toMatchObject({
+        total: 0,
+        rows: [],
+        notices: [],
+      });
+
+      const validZeroBill = await runToolContract(tool, { bill: 'UnrelatedBillWord' });
+      roundTrip(validZeroBill);
+      expect(validZeroBill.structuredContent).toMatchObject({
+        total: 0,
+        rows: [],
+        notices: [],
+      });
+
+      const validBillId = await runToolContract(tool, { bill: 'r999999' });
+      roundTrip(validBillId);
+      expect(validBillId.structuredContent).toMatchObject({
+        total: 0,
+        rows: [],
+        notices: [
+          'No proceedings matched that bill ID with these filters. Try words from the bill title.',
+        ],
+      });
+
+      const strayPunctuation = await runToolContract(tool, { heading: 'Motions ???' });
+      roundTrip(strayPunctuation);
+      expect(
+        (strayPunctuation.structuredContent as { total: number; notices: string[] }).total,
+      ).toBeGreaterThan(0);
+      expect(strayPunctuation.structuredContent).toMatchObject({ notices: [] });
+
+      const blankInput = await runToolContract(tool, { heading: '   ', bill: '' });
+      roundTrip(blankInput);
+      expect(
+        (blankInput.structuredContent as { total: number; notices: string[] }).total,
+      ).toBeGreaterThan(0);
+      expect(blankInput.structuredContent).toMatchObject({ notices: [] });
+    }
+  });
+
+  it('matches same-person same-house rows tagged under another term within the selected term window', async () => {
+    // Configure Ada McKay with a same-day House transition (member/20001 -> member/20002 on 2024-06-04),
+    // and tag the 2024-06-04 speech & division with the stale prior term member/20001.
+    const prefix = 'uk.org.publicwhip/';
+    archive.routes.set(
+      `${membersUrl}representatives.xml`,
+      () =>
+        new Response(`<members>
+      <member id="${prefix}member/20001" house="representatives" division="Bay" firstname="Ada" lastname="McKay" fromdate="2022-05-21" todate="${lateHouse}" party="Liberal Party" fromwhy="general_election" towhy="changed_party"/>
+      <member id="${prefix}member/20002" house="representatives" division="Bay" firstname="Ada" lastname="McKay" fromdate="${lateHouse}" todate="9999-12-31" party="SPK" fromwhy="changed_party" towhy="still_in_office"/>
+      <member id="${prefix}member/20003" house="representatives" division="Bay" firstname="Cara" lastname="O’Neill" fromdate="2019-05-18" todate="2022-05-20" party="Liberal Party" fromwhy="general_election" towhy="general_election"/>
+    </members>`),
+    );
+    const staleLateHouse = sittingXml(lateHouse, 'representatives')
+      .replace('Opening paragraph.', 'Clean energy investment opened the debate.')
+      .replace('Read <span', 'UniqueStaleTermSpeech <span');
+    // Also tag a Senate speech & division on senateDay (2024-06-05, inside member/20002's dates)
+    // with Ada's old Senate term lord/30002 to prove cross-house isolation.
+    const crossHouseSenate = sittingXml(senateDay, 'senate')
+      .replace('member/20001" speakername="Ms McKay"', 'lord/30002" speakername="Senator McKay"')
+      .replace('member/20001">Ms McKay', 'lord/30002">Senator McKay');
+    archive.routes.set(`${parsedHouse}${lateHouse}.xml`, () => new Response(staleLateHouse));
+    archive.routes.set(`${parsedSenate}${senateDay}.xml`, () => new Response(crossHouseSenate));
+    await archive.mirror.runSync({ mode: 'init' });
+
+    // On transition day lateHouse (2024-06-04), later-starting member/20002 matches stale-tagged member/20001 rows,
+    // while preserving the source term_id on returned rows.
+    const divActive = await runToolContract(searchDivisionsTool, {
+      member: 'member/20002',
+      house: 'representatives',
+      from: lateHouse,
+      until: lateHouse,
+    });
+    roundTrip(divActive);
+    expect(divActive.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ date: lateHouse, member_vote: 'aye' }],
+    });
+
+    const divVoteActive = await runToolContract(searchDivisionsTool, {
+      member: 'member/20002',
+      vote: ['aye'],
+      house: 'representatives',
+    });
+    roundTrip(divVoteActive);
+    expect(divVoteActive.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ date: lateHouse, member_vote: 'aye' }],
+    });
+
+    // Prior term member/20001 owns earlyHouse (2023-06-01), NOT the transition day lateHouse (2024-06-04).
+    const divPriorOnTransition = await runToolContract(searchDivisionsTool, {
+      member: 'member/20001',
+      house: 'representatives',
+      from: lateHouse,
+      until: lateHouse,
+    });
+    roundTrip(divPriorOnTransition);
+    expect(divPriorOnTransition.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ date: lateHouse, member_vote: 'not_a_member' }],
+    });
+    const divPriorVote = await runToolContract(searchDivisionsTool, {
+      member: 'member/20001',
+      vote: ['aye'],
+      house: 'representatives',
+    });
+    roundTrip(divPriorVote);
+    expect(divPriorVote.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ date: earlyHouse, member_vote: 'aye' }],
+    });
+
+    // Speech search browse AND FTS text query WITHOUT from/until/house/party (exercises needsSitting!).
+    const speechBrowse = await runToolContract(searchSpeechesTool, { speaker: 'member/20002' });
+    roundTrip(speechBrowse);
+    expect(speechBrowse.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ id: `representatives/${lateHouse}.1.1`, term_id: 'member/20001' }],
+    });
+    const speechTextNoDates = await runToolContract(searchSpeechesTool, {
+      speaker: 'member/20002',
+      query: 'UniqueStaleTermSpeech',
+    });
+    roundTrip(speechTextNoDates);
+    expect(speechTextNoDates.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ id: `representatives/${lateHouse}.1.1`, term_id: 'member/20001' }],
+    });
+    const speechPriorText = await runToolContract(searchSpeechesTool, {
+      speaker: 'member/20001',
+      query: 'UniqueStaleTermSpeech',
+    });
+    roundTrip(speechPriorText);
+    expect(speechPriorText.structuredContent).toMatchObject({ total: 0, rows: [] });
+
+    // Cross-house isolation: member/20002 must never match Senate rows tagged lord/30002 even though senateDay >= 2024-06-04.
+    const crossDiv = await runToolContract(searchDivisionsTool, {
+      member: 'member/20002',
+      house: 'senate',
+      from: senateDay,
+      until: senateDay,
+    });
+    roundTrip(crossDiv);
+    expect(crossDiv.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ date: senateDay, member_vote: 'not_a_member' }],
+    });
+    const crossVote = await runToolContract(searchDivisionsTool, {
+      member: 'member/20002',
+      vote: ['aye'],
+      house: 'senate',
+    });
+    roundTrip(crossVote);
+    expect(crossVote.structuredContent).toMatchObject({ total: 0, rows: [] });
+
+    // Person/PHID selector still spans all terms across houses unchanged.
+    const personSpeeches = await runToolContract(searchSpeechesTool, { speaker: 'A1' });
+    roundTrip(personSpeeches);
+    expect(personSpeeches.structuredContent).toMatchObject({ total: 3 });
+  });
+
+  it('reports null activity and missing-link notices for coverage-overlapping unlinked members without affecting linked, pre-2006, or post-coverage members', async () => {
+    archive.routes.set(`${handbookUrl}individuals?page=2`, () =>
+      Response.json({
+        value: [
+          {
+            PHID: 'B2',
+            GivenName: 'Ben',
+            FamilyName: 'McKay',
+            DisplayName: 'Ben McKay',
+            InCurrentParliament: 'True',
+            Party: 'Liberal Party of Australia',
+            PartyAbbrev: 'LIB',
+            MPorSenator: ['Senator'],
+            SenateState: 'Queensland',
+            ServiceHistory_Start: '2022-05-21',
+            RepresentedParliaments: [47],
+            PartyParliamentaryService: [
+              {
+                DateStart: '2022-05-21',
+                SecondaryService: [{ ValueID: 4, DateStart: '2022-05-21' }],
+              },
+            ],
+          },
+          // Unlinked member whose Senate service starts on senateDay (2024-06-05), overlapping loaded coverage.
+          {
+            PHID: 'U1',
+            GivenName: 'Unlinked',
+            FamilyName: 'Current',
+            DisplayName: 'Unlinked Current',
+            InCurrentParliament: 'True',
+            Party: 'Liberal Party of Australia',
+            PartyAbbrev: 'LIB',
+            MPorSenator: ['Senator'],
+            SenateState: 'Tasmania',
+            ServiceHistory_Start: senateDay,
+            RepresentedParliaments: [47],
+            PartyParliamentaryService: [
+              {
+                DateStart: senateDay,
+                SecondaryService: [{ ValueID: 4, DateStart: senateDay }],
+              },
+            ],
+          },
+          // Unlinked member whose Senate service starts AFTER latestLoaded.senate (2024-06-05).
+          {
+            PHID: 'U2',
+            GivenName: 'Unlinked',
+            FamilyName: 'Future',
+            DisplayName: 'Unlinked Future',
+            InCurrentParliament: 'True',
+            Party: 'Liberal Party of Australia',
+            PartyAbbrev: 'LIB',
+            MPorSenator: ['Senator'],
+            SenateState: 'Tasmania',
+            ServiceHistory_Start: '2024-06-10',
+            RepresentedParliaments: [47],
+            PartyParliamentaryService: [
+              {
+                DateStart: '2024-06-10',
+                SecondaryService: [{ ValueID: 4, DateStart: '2024-06-10' }],
+              },
+            ],
+          },
+          // Pre-2006 historical unlinked member (ended before COVERAGE_START 2006-02-07).
+          {
+            PHID: 'H1',
+            GivenName: 'Historical',
+            FamilyName: 'Member',
+            DisplayName: 'Historical Member',
+            InCurrentParliament: 'False',
+            Party: 'Liberal Party of Australia',
+            PartyAbbrev: 'LIB',
+            MPorSenator: ['Senator'],
+            SenateState: 'Tasmania',
+            ServiceHistory_Start: '1996-07-01',
+            ServiceHistory_End: '2005-06-30',
+            RepresentedParliaments: [40],
+            PartyParliamentaryService: [
+              {
+                DateStart: '1996-07-01',
+                DateEnd: '2005-06-30',
+                SecondaryService: [{ ValueID: 4, DateStart: '1996-07-01', DateEnd: '2005-06-30' }],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    // While mirror is initializing, get_member preserves the initializing notice and does NOT add a missing-link notice.
+    const cold = await runToolContract(getMemberTool, { ids: ['U1'] });
+    roundTrip(cold);
+    expect(cold.structuredContent).toMatchObject({
+      results: [{ id: 'U1', found: true, activity: null }],
+      notices: ['Activity counts are unavailable during mirror initialization.'],
+    });
+
+    await archive.mirror.runSync({ mode: 'init' });
+
+    // Batch with linked + duplicate overlapping unlinked + future unlinked + pre-2006 unlinked:
+    // - A1 gets real counts
+    // - U1 (both occurrences) gets activity: null with ONE deduplicated missing-link notice
+    // - U2 (starts after latestLoaded.senate) and H1 (pre-2006) get genuine zero counts
+    const batch = await runToolContract(getMemberTool, {
+      ids: ['A1', 'U1', 'U1', 'U2', 'H1'],
+    });
+    roundTrip(batch);
+    expect(batch.structuredContent).toMatchObject({
+      results: [
+        { id: 'A1', found: true, activity: { speech_count: 2, division_count: 1 } },
+        { id: 'U1', found: true, activity: null },
+        { id: 'U1', found: true, activity: null },
+        { id: 'U2', found: true, activity: { speech_count: 0, division_count: 0 } },
+        { id: 'H1', found: true, activity: { speech_count: 0, division_count: 0 } },
+      ],
+      notices: [expect.stringMatching(/seat_terms/iu)],
+    });
+
+    // Non-overlapping unlinked members alone emit no missing-link notice.
+    const nonOverlapping = await runToolContract(getMemberTool, { ids: ['U2', 'H1'] });
+    roundTrip(nonOverlapping);
+    expect(nonOverlapping.structuredContent).toMatchObject({
+      results: [
+        { id: 'U2', found: true, activity: { speech_count: 0, division_count: 0 } },
+        { id: 'H1', found: true, activity: { speech_count: 0, division_count: 0 } },
+      ],
+      notices: [],
+    });
+
+    // searchSpeeches: overlapping unlinked speaker emits missing-link notice; non-overlapping (date, house, future, pre-2006) does not.
+    const speechUnlinked = await runToolContract(searchSpeechesTool, { speaker: 'U1' });
+    roundTrip(speechUnlinked);
+    expect(speechUnlinked.structuredContent).toMatchObject({
+      rows: [],
+      total: 0,
+      next_offset: null,
+      notices: [expect.stringMatching(/seat_terms/iu)],
+    });
+    const speechOutsideDates = await runToolContract(searchSpeechesTool, {
+      speaker: 'U1',
+      until: lateHouse,
+    });
+    roundTrip(speechOutsideDates);
+    expect(speechOutsideDates.structuredContent).toMatchObject({
+      rows: [],
+      total: 0,
+      notices: [],
+    });
+    const speechWrongHouse = await runToolContract(searchSpeechesTool, {
+      speaker: 'U1',
+      house: 'representatives',
+    });
+    roundTrip(speechWrongHouse);
+    expect(speechWrongHouse.structuredContent).toMatchObject({
+      rows: [],
+      total: 0,
+      notices: [],
+    });
+    for (const speaker of ['U2', 'H1']) {
+      const res = await runToolContract(searchSpeechesTool, { speaker });
+      roundTrip(res);
+      expect(res.structuredContent, speaker).toMatchObject({ rows: [], total: 0, notices: [] });
+    }
+
+    // searchDivisions with vote: overlapping unlinked member emits missing-link notice; without vote keeps member_vote: null + unknown-membership notice.
+    const divVoteUnlinked = await runToolContract(searchDivisionsTool, {
+      member: 'U1',
+      vote: ['aye', 'no'],
+    });
+    roundTrip(divVoteUnlinked);
+    expect(divVoteUnlinked.structuredContent).toMatchObject({
+      rows: [],
+      total: 0,
+      next_offset: null,
+      notices: [expect.stringMatching(/seat_terms/iu)],
+    });
+    const divVoteFuture = await runToolContract(searchDivisionsTool, {
+      member: 'U2',
+      vote: ['aye', 'no'],
+    });
+    roundTrip(divVoteFuture);
+    expect(divVoteFuture.structuredContent).toMatchObject({ rows: [], total: 0, notices: [] });
+
+    const divPlainUnlinked = await runToolContract(searchDivisionsTool, {
+      member: 'U1',
+      house: 'senate',
+      from: senateDay,
+      until: senateDay,
+    });
+    roundTrip(divPlainUnlinked);
+    expect(divPlainUnlinked.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ date: senateDay, member_vote: null }],
+      notices: [
+        'The available service history could not establish membership on some division dates.',
+      ],
+    });
+
+    // When a house has no loaded sittings at all (failed import leaves latestLoaded.senate = null),
+    // an unlinked member in that house gets zero counts and no missing-link notice.
+    const noSenate = await setupArchive();
+    try {
+      const page2 = archive.routes.get(`${handbookUrl}individuals?page=2`);
+      if (!page2) throw new Error('Missing individuals page 2 fixture');
+      noSenate.routes.set(`${handbookUrl}individuals?page=2`, page2);
+      noSenate.routes.set(
+        `${parsedSenate}${senateDay}.xml`,
+        () => new Response(null, { status: 404 }),
+      );
+      await noSenate.mirror.runSync({ mode: 'init' });
+      expect((await noSenate.mirror.status()).latest_loaded.senate).toBeNull();
+      const res = await runToolContract(getMemberTool, { ids: ['U1'] });
+      roundTrip(res);
+      expect(res.structuredContent).toMatchObject({
+        results: [{ id: 'U1', found: true, activity: { speech_count: 0, division_count: 0 } }],
+        notices: [],
+      });
+    } finally {
+      await noSenate.close();
+    }
+
+    // Documented missing-link null case on get_member activity output description.
+    const foundBranch = getMemberTool.output.shape.results.element.options[0];
+    expect(foundBranch.shape.activity.description).toMatch(/unlinked|seat/iu);
+
+    // Sparse unlinked member with service: [] falls back to [member.from, member.until] against max(latestLoaded).
+    const sparseUnlinked: MemberHistory = {
+      phid: 'SPARSE1',
+      person_id: null,
+      name: 'Sparse Member',
+      party: null,
+      abbreviation: null,
+      houses: [],
+      electorate: null,
+      state: null,
+      from: '2026-11-26',
+      until: null,
+      sitting_now: true,
+      handbook_available: true,
+      given_name: 'Sparse',
+      family_name: 'Member',
+      preferred_name: null,
+      middle_names: null,
+      birth: null,
+      death: null,
+      parliaments: [],
+      service: [],
+      party_service: [],
+      positions: [],
+      ministries: [],
+      shadow_ministries: [],
+      occupations: [],
+      qualifications: [],
+      seat_terms: [],
+    };
+    expect(
+      overlapsLoadedCoverage(sparseUnlinked, {
+        representatives: '2026-11-24',
+        senate: '2026-11-26',
+      }),
+    ).toBe(true);
+    expect(
+      overlapsLoadedCoverage(sparseUnlinked, {
+        representatives: '2026-11-24',
+        senate: '2026-11-24',
+      }),
+    ).toBe(false);
+    expect(overlapsLoadedCoverage(sparseUnlinked, { representatives: null, senate: null })).toBe(
+      false,
+    );
+  });
+
+  it('documents live-valid date examples on auparl_search_divisions without changing schema constraints', () => {
+    expect(searchDivisionsTool.input.shape.from.description).toContain('2023-06-19');
+    expect(searchDivisionsTool.input.shape.from.description).toContain('auparl_list_reference');
+    expect(searchDivisionsTool.input.shape.until.description).toContain('2023-06-19');
+    expect(searchDivisionsTool.input.shape.until.description).toContain('auparl_list_reference');
+    expect(
+      searchDivisionsTool.input.safeParse({ from: '  2023-06-19  ', until: '   ' }).success,
+    ).toBe(true);
   });
 
   it('renders cold, invalid, ambiguous and upstream errors with stable reasons and recovery', async () => {

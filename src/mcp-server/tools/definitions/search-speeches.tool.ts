@@ -23,8 +23,12 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
   annotations,
   input: z.object({
     house: optionalField(HouseSchema).describe('Restrict the search to one house.'),
-    from: optionalField(z.string().trim()).describe('Inclusive first sitting date (YYYY-MM-DD).'),
-    until: optionalField(z.string().trim()).describe('Inclusive last sitting date (YYYY-MM-DD).'),
+    from: optionalField(z.string().trim()).describe(
+      'Inclusive first sitting date (YYYY-MM-DD, e.g. 2023-06-19; use auparl_list_reference topic sitting_days to find sitting dates).',
+    ),
+    until: optionalField(z.string().trim()).describe(
+      'Inclusive last sitting date (YYYY-MM-DD, e.g. 2023-06-19; use auparl_list_reference topic sitting_days to find sitting dates).',
+    ),
     bill: optionalField(z.string().trim()).describe(
       'ParlInfo bill ID, ignoring case, or whole words (with optional trailing * prefix) in one bill title.',
     ),
@@ -32,8 +36,14 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
       'Whole words (with optional trailing * prefix) in the debate headings.',
     ),
     query: optionalField(z.string().trim()).describe(
-      'Stemmed words, literal quoted words or phrases, uppercase AND, binary NOT and OR, or a trailing * for a prefix. Omit to browse.',
+      'Stemmed words, literal quoted words or phrases, unstemmed trailing-* prefixes, uppercase AND, binary NOT and OR. Searches text, headings and speaker unless query_scope is text. Omit to browse.',
     ),
+    query_scope: z
+      .enum(['all', 'text'])
+      .default('all')
+      .describe(
+        'Fields searched by query: all (speech text, headings and speaker name) or text (speech body only). Requires query when set to text.',
+      ),
     speaker: optionalField(z.string().trim()).describe(
       'Speaker name, PHID or prefixed OpenAustralia ID.',
     ),
@@ -128,7 +138,7 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
-      when: 'The text expression is malformed or relevance is requested without text.',
+      when: 'The text expression is malformed, or relevance or query_scope text is requested without a query.',
       recovery: 'Inspect auparl_list_reference topic search_syntax and revise the query.',
     },
     {

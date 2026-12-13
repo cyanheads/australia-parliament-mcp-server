@@ -15,11 +15,6 @@ async function readPage(path: string, query: MirrorReadQuery): Promise<MirrorPag
     if (!(await store.readState()).completedAt) return { state: 'initializing' };
     const db = await store.raw();
     return db.transaction(() => {
-      if (query && 'allRows' in query) {
-        const [sql, ...params] = query.allRows;
-        const rows = db.prepare(sql).all(...params);
-        return { state: 'ready', rows, total: rows.length, unknown: 0 };
-      }
       // Failed imports have no URL. A failed refresh with a retained transcript still counts.
       const newest = db.prepare(
         'SELECT date FROM sittings WHERE house = ? AND url IS NOT NULL ORDER BY date DESC LIMIT 1',
@@ -28,6 +23,11 @@ async function readPage(path: string, query: MirrorReadQuery): Promise<MirrorPag
         representatives: dateRow.parse(newest.get('representatives'))?.date ?? null,
         senate: dateRow.parse(newest.get('senate'))?.date ?? null,
       };
+      if (query && 'allRows' in query) {
+        const [sql, ...params] = query.allRows;
+        const rows = db.prepare(sql).all(...params);
+        return { state: 'ready', rows, total: rows.length, unknown: 0, latestLoaded };
+      }
       if (!query) return { state: 'ready', rows: [], total: 0, unknown: 0, latestLoaded };
 
       if (query.parties) {

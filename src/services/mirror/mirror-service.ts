@@ -117,19 +117,32 @@ function createMirrorService(path: string) {
       const integrity = await store.integrityCheck();
       const db = await mirror.raw();
       const lifecycle = await status();
+      if (!integrity.ok) return { ...lifecycle, integrity, fts: false };
+      const tables = [
+        'speeches_fts',
+        'speeches_heading_fts',
+        'divisions_heading_fts',
+        'bills_title_fts',
+        ...(literalIndexReady(db) ? ['speeches_literal_fts'] : []),
+      ];
+      const results = [...integrity.results];
+      let fts = true;
       // FTS5 checks both its own structure and its agreement with the content tables.
-      db.exec(`
-        INSERT INTO speeches_fts(speeches_fts, rank) VALUES ('integrity-check', 1);
-        INSERT INTO speeches_heading_fts(speeches_heading_fts, rank) VALUES ('integrity-check', 1);
-        INSERT INTO divisions_heading_fts(divisions_heading_fts, rank) VALUES ('integrity-check', 1);
-        INSERT INTO bills_title_fts(bills_title_fts, rank) VALUES ('integrity-check', 1);
-      `);
-      if (literalIndexReady(db)) {
-        db.exec(
-          "INSERT INTO speeches_literal_fts(speeches_literal_fts, rank) VALUES ('integrity-check', 1);",
-        );
+      for (const table of tables) {
+        try {
+          db.prepare(`INSERT INTO ${table}(${table}, rank) VALUES ('integrity-check', 1)`).run();
+        } catch (err) {
+          if (err instanceof Error && 'code' in err && err.code === 'SQLITE_CORRUPT_VTAB') {
+            fts = false;
+            results.push(
+              `${table} integrity-check: ${err.message} (repair with: INSERT INTO ${table}(${table}) VALUES ('rebuild'))`,
+            );
+            continue;
+          }
+          throw err;
+        }
       }
-      return { ...lifecycle, integrity, fts: true };
+      return { ...lifecycle, integrity: fts ? integrity : { ok: false, results }, fts };
     },
     /** Read any committed day, including days already imported during init. */
     async lookup({ house, date }: SittingKey) {

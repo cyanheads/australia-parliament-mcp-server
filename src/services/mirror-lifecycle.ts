@@ -45,7 +45,7 @@ export function startLiteralIndex(path: string) {
     child.once('close', (code, signal) => {
       if (!stopping && (failure || code !== 0)) {
         logger.error(
-          'Exact-word index preparation stopped. Quoted searches use the local fallback until the next startup resumes indexing.',
+          'Exact-word index preparation stopped. Quoted and prefix searches use the local fallback until the next startup resumes indexing.',
           failure ?? new Error(`Index worker exited with ${code ?? signal}`),
           requestContextService.createRequestContext({ operation: 'literal-index' }),
         );

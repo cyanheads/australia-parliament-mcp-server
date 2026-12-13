@@ -58,7 +58,16 @@ const vocabulary = {
       meaning:
         'Match either clause. OR has the lowest precedence; whitespace, AND and binary NOT bind within each clause.',
     },
-    { value: 'parliam*', meaning: 'Match words beginning with the stated prefix.' },
+    {
+      value: 'parliam*',
+      meaning:
+        'Match unstemmed words beginning with the stated prefix. Case and diacritics are ignored.',
+    },
+    {
+      value: 'query_scope: "text"',
+      meaning:
+        'Restrict query matching (including NOT exclusions) to spoken speech text only, excluding debate headings and speaker names. Default "all" searches text, headings and speaker; heading and speaker filters remain independent.',
+    },
   ],
   id_formats: [
     { value: '00AOU', meaning: 'Parliamentary Handbook PHID. All-digit bare IDs are also PHIDs.' },

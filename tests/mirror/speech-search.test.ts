@@ -56,6 +56,10 @@ beforeAll(async () => {
             '<p>Additional speech 4.</p>',
             '<p>Housing rental support without literal rent, plus NOT AND NEAR words.</p>',
           )
+          .replace(
+            '<p>Additional speech 5.</p>',
+            '<p>Housing initiative 5 on government education university community running.</p>',
+          )
           .replaceAll('Additional speech', 'Housing initiative'),
       ),
   );
@@ -76,6 +80,53 @@ async function search(input: Parameters<typeof runToolContract>[1]) {
   expect(JSON.parse(json ?? '')).toStrictEqual(result.structuredContent);
   return searchSpeechesTool.output.parse(result.structuredContent);
 }
+
+it('preserves existing query transformations while routing trailing-* prefixes to literal clauses', () => {
+  expect(compileSpeechQuery('housing')).toEqual({
+    stem: '"housing"',
+    clauses: [{ bare: '"housing"', bareExcluded: '', literal: '', literalExcluded: '' }],
+  });
+  expect(compileSpeechQuery('"housing"')).toEqual({
+    stem: '"housing"',
+    clauses: [{ bare: '', bareExcluded: '', literal: '"housing"', literalExcluded: '' }],
+  });
+  expect(compileSpeechQuery('housing NOT rent')).toEqual({
+    stem: '"housing" NOT "rent"',
+    clauses: [{ bare: '"housing"', bareExcluded: '"rent"', literal: '', literalExcluded: '' }],
+  });
+  expect(compileSpeechQuery('housing OR rent')).toEqual({
+    stem: '"housing" OR "rent"',
+    clauses: [
+      { bare: '"housing"', bareExcluded: '', literal: '', literalExcluded: '' },
+      { bare: '"rent"', bareExcluded: '', literal: '', literalExcluded: '' },
+    ],
+  });
+  expect(compileSpeechQuery('housing AND policy')).toEqual({
+    stem: '"housing" AND "policy"',
+    clauses: [
+      { bare: '"housing" AND "policy"', bareExcluded: '', literal: '', literalExcluded: '' },
+    ],
+  });
+  expect(compileSpeechQuery('governm*')).toEqual({
+    stem: null,
+    clauses: [{ bare: '', bareExcluded: '', literal: '"governm"*', literalExcluded: '' }],
+  });
+  expect(compileSpeechQuery('governm* policy')).toEqual({
+    stem: '"policy"',
+    clauses: [{ bare: '"policy"', bareExcluded: '', literal: '"governm"*', literalExcluded: '' }],
+  });
+  expect(compileSpeechQuery('governm* OR housing')).toEqual({
+    stem: null,
+    clauses: [
+      { bare: '', bareExcluded: '', literal: '"governm"*', literalExcluded: '' },
+      { bare: '"housing"', bareExcluded: '', literal: '', literalExcluded: '' },
+    ],
+  });
+  expect(compileSpeechQuery('housing NOT house*')).toEqual({
+    stem: '"housing"',
+    clauses: [{ bare: '"housing"', bareExcluded: '', literal: '', literalExcluded: '"house"*' }],
+  });
+});
 
 it('preserves unquoted stemming, prefix operators, and relevance ties across date plans', async () => {
   const broad = await search({ query: 'housing invest* OR Treasury missing', order: 'relevance' });
@@ -359,7 +410,13 @@ it('scans worst-case queries and heading/bill filters in linear time without reg
     async close() {},
   };
   const measure = async (n: number) => {
-    const queryCases = [`"${'a'.repeat(n)}`, `${'a-'.repeat(n / 2)}!`, `${'a '.repeat(n / 2)}`];
+    const queryCases = [
+      `"${'a'.repeat(n)}`,
+      `${'a-'.repeat(n / 2)}!`,
+      `${'a '.repeat(n / 2)}`,
+      `${'a\n'.repeat(n / 2)}`,
+      `${'a\r\n'.repeat(n / 2)}`,
+    ];
     const filterCases = [
       `${'a_'.repeat(n / 2)}*`,
       `${'a-'.repeat(n / 2)}!`,
@@ -387,18 +444,36 @@ it('scans worst-case queries and heading/bill filters in linear time without reg
   expect(tLarge / tSmall).toBeLessThan(64);
 });
 
+it('evaluates trailing-* prefixes accurately before index activation', async () => {
+  await assertPrefixSemantics();
+});
+
+it('evaluates query_scope text accurately before index activation', async () => {
+  await assertQueryScopeSemantics();
+});
+
 it('keeps exact matches, ranking, excerpts and totals stable across index activation', async () => {
   const inputs = [
     { query: '"housing"', limit: 2 },
-    { query: '"housing"', order: 'relevance', limit: 2 },
+    { query: '"housing"', order: 'relevance' as const, limit: 2 },
     {
       query: '"housing" invest* OR "cafe policy" final OR house "missing"',
       from: earlyHouse,
       until: earlyHouse,
-      order: 'relevance',
+      order: 'relevance' as const,
     },
     { query: '"cafe policy"', until: earlyHouse },
     { query: '"housing" invest*', include_full_text: true },
+    { query: 'governm*', order: 'relevance' as const },
+    { query: 'governm* OR Treasury', order: 'relevance' as const },
+    { query: 'housing NOT house*', from: lateHouse, until: lateHouse },
+    {
+      query: 'housing* NOT quest*',
+      query_scope: 'text' as const,
+      order: 'relevance' as const,
+      from: earlyHouse,
+      until: earlyHouse,
+    },
   ];
   const before = [];
   for (const input of inputs) before.push(await search(input));
@@ -417,4 +492,179 @@ it('keeps exact matches, ranking, excerpts and totals stable across index activa
 it('keeps AND, binary NOT, Porter vs literal exclusions, and excerpts accurate after index activation', async () => {
   await assertFullBooleanMatrixInProcess();
   await assertBooleanEndToEnd();
+});
+
+async function assertPrefixSemantics() {
+  // housing* must match housing (105 hits) and NOT house/houses (lateHouse.1.3 has "The House funded investment.")
+  const bounded = { from: earlyHouse, until: lateHouse, house: 'representatives' };
+  const housingStar = await search({ ...bounded, query: 'housing*', limit: 110 });
+  expect(housingStar.total).toBe(105);
+  expect(housingStar.next_offset).toBe(100);
+  expect(housingStar.rows).toHaveLength(100);
+  expect(
+    housingStar.rows.some(({ id: speechId }) => speechId === `representatives/${lateHouse}.1.3`),
+  ).toBe(false);
+  expect(await search({ ...bounded, query: 'housing*', offset: 110 })).toMatchObject({
+    total: 105,
+    next_offset: null,
+    rows: [],
+    notices: [expect.stringContaining('Offset 110')],
+  });
+
+  // Prefixes whose target words stem shorter than the prefix must match under both newest and relevance
+  for (const [query, expectedIds] of [
+    ['governm*', [id(5)]],
+    ['educat*', [id(5)]],
+    ['universit*', [id(5)]],
+    ['communit*', [id(5)]],
+    ['nationa*', [`representatives/${earlyHouse}.2.1`]],
+    ['runn*', [id(5)]],
+  ] as const) {
+    for (const order of ['newest', 'relevance'] as const) {
+      const res = await search({ query, order });
+      expect(res.total, `${query} (${order})`).toBe(expectedIds.length);
+      expect(
+        res.rows.map(({ id: speechId }) => speechId),
+        `${query} (${order})`,
+      ).toEqual(expectedIds);
+      expect(res.rows.every(({ excerpt }) => excerpt === 'match')).toBe(true);
+    }
+  }
+
+  // Prefix exclusions evaluate on unstemmed tokens: housing NOT house* keeps speeches with housing alone
+  const notHouse = await search({ query: 'housing NOT house*', from: lateHouse, until: lateHouse });
+  expect(notHouse.total).toBe(104);
+  expect(
+    notHouse.rows.some(({ id: speechId }) => speechId === `representatives/${lateHouse}.1.3`),
+  ).toBe(false);
+  expect(notHouse.rows.some(({ id: speechId }) => speechId === id(5))).toBe(true);
+
+  // Mixed Porter + prefix queries (AND, OR, NOT) never drop prefix-only hits under newest or relevance
+  for (const order of ['newest', 'relevance'] as const) {
+    const andMixed = await search({ query: 'governm* initiative', order });
+    expect(andMixed.total, `governm* initiative (${order})`).toBe(1);
+    expect(andMixed.rows[0]?.id).toBe(id(5));
+
+    const orMixed = await search({ query: 'governm* OR Treasury', order });
+    expect(orMixed.total, `governm* OR Treasury (${order})`).toBe(2);
+    expect(orMixed.rows.map(({ id: speechId }) => speechId).sort()).toEqual([
+      `representatives/${earlyHouse}.1.3`,
+      id(5),
+    ]);
+
+    const pureLiteralOr = await search({ query: 'governm* OR "cafe policy"', order });
+    expect(pureLiteralOr.total, `governm* OR "cafe policy" (${order})`).toBe(2);
+    expect(pureLiteralOr.rows.map(({ id: speechId }) => speechId).sort()).toEqual([
+      `representatives/${earlyHouse}.2.1`,
+      id(5),
+    ]);
+
+    const prefixNotPorter = await search({ query: 'governm* NOT rent', order });
+    expect(prefixNotPorter.total, `governm* NOT rent (${order})`).toBe(1);
+    expect(prefixNotPorter.rows[0]?.id).toBe(id(5));
+
+    const prefixNotLiteral = await search({ query: 'governm* NOT "rent"', order });
+    expect(prefixNotLiteral.total, `governm* NOT "rent" (${order})`).toBe(1);
+    expect(prefixNotLiteral.rows[0]?.id).toBe(id(5));
+  }
+}
+
+async function assertQueryScopeSemantics() {
+  // Heading-only phrase "cafe policy" matches all-fields, excluded by query_scope: "text"
+  expect(await search({ query: '"cafe policy"', query_scope: 'all' })).toMatchObject({
+    total: 1,
+    rows: [{ id: `representatives/${earlyHouse}.2.1`, excerpt: 'opening' }],
+  });
+  expect(await search({ query: '"cafe policy"', query_scope: 'text' })).toMatchObject({
+    total: 0,
+    next_offset: null,
+    rows: [],
+  });
+
+  // Speaker-only name "McKay" matches all-fields, excluded by query_scope: "text"
+  const speakerAll = await search({ query: 'McKay', from: earlyHouse, until: earlyHouse });
+  expect(speakerAll.total).toBeGreaterThan(0);
+  expect(
+    await search({ query: 'McKay', query_scope: 'text', from: earlyHouse, until: earlyHouse }),
+  ).toMatchObject({ total: 0, rows: [] });
+
+  // Body-scoped NOT: earlyHouse.1.3 has "Question put" in minor_heading, "Housing investment" in text
+  for (const query of ['housing NOT question', 'housing NOT "question"', 'housing* NOT quest*']) {
+    const allScope = await search({ query, from: earlyHouse, until: earlyHouse });
+    expect(allScope.total, `${query} all`).toBe(0);
+    for (const order of ['newest', 'relevance'] as const) {
+      const textScope = await search({
+        query,
+        query_scope: 'text',
+        order,
+        from: earlyHouse,
+        until: earlyHouse,
+      });
+      expect(textScope.total, `${query} text (${order})`).toBe(1);
+      expect(textScope.rows[0]?.id).toBe(`representatives/${earlyHouse}.1.3`);
+      expect(textScope.rows[0]?.excerpt).toBe('match');
+    }
+  }
+
+  // Combining query_scope: "text" with heading filter evaluates each independently
+  const combined = await search({
+    query: 'housing*',
+    query_scope: 'text',
+    heading: 'question',
+    from: earlyHouse,
+    until: earlyHouse,
+  });
+  expect(combined.total).toBe(1);
+  expect(combined.rows[0]?.id).toBe(`representatives/${earlyHouse}.1.3`);
+  expect(
+    await search({
+      query: 'question',
+      query_scope: 'text',
+      heading: 'question',
+      from: earlyHouse,
+      until: earlyHouse,
+    }),
+  ).toMatchObject({ total: 0, rows: [] });
+}
+
+it('evaluates trailing-* prefixes accurately after index activation', async () => {
+  await assertPrefixSemantics();
+});
+
+it('evaluates query_scope text and syntax references after index activation', async () => {
+  await assertQueryScopeSemantics();
+
+  // query_scope: "text" without query rejects with invalid_query; all/omitted continues to browse
+  for (const input of [
+    { query_scope: 'text' as const },
+    { query_scope: 'text' as const, query: '   ' },
+  ]) {
+    const err = await runToolContract(searchSpeechesTool, input);
+    expect(err.isError).toBe(true);
+    expect(err.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'invalid_query', recovery: { hint: expect.any(String) } },
+      },
+    });
+  }
+  expect(searchSpeechesTool.input.safeParse({ query_scope: 'heading' }).success).toBe(false);
+  const browseAll = await search({ query_scope: 'all', from: earlyHouse, until: earlyHouse });
+  expect(browseAll.total).toBeGreaterThan(0);
+
+  // Reference search_syntax documents unstemmed prefixes and query_scope
+  const ref = await runToolContract(listReferenceTool, { topic: 'search_syntax' });
+  expect(ref.isError).not.toBe(true);
+  const refText = ref.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n');
+  expect(refText).toContain('query_scope');
+  expect(refText).toContain('unstemmed');
+
+  // Issue #53 Step 1: from/until carry live-valid date examples without changing schema constraints
+  expect(searchSpeechesTool.input.shape.from.description).toContain('2023-06-19');
+  expect(searchSpeechesTool.input.shape.from.description).toContain('auparl_list_reference');
+  expect(searchSpeechesTool.input.shape.until.description).toContain('2023-06-19');
+  expect(searchSpeechesTool.input.shape.until.description).toContain('auparl_list_reference');
+  expect(searchSpeechesTool.input.safeParse({ from: '  2023-06-19  ', until: '   ' }).success).toBe(
+    true,
+  );
 });

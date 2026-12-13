@@ -10,6 +10,9 @@ import {
 import { getMirrorService } from '../../../services/mirror/mirror-service.js';
 import { annotations, creditSchema, formatRecords, memberCredit } from '../tool-fields.js';
 
+const missingSeatLinkNotice =
+  'Indexed activity is unavailable for a member whose Parliamentary Handbook record has no linked OpenAustralia seat terms yet (seat_terms is empty).';
+
 const activityUnavailableNotice: Record<
   Exclude<MemberActivityResult['status'], 'ready'>,
   string
@@ -46,7 +49,7 @@ export const getMemberTool = tool('auparl_get_member', {
                 activity: memberStatsSchema
                   .nullable()
                   .describe(
-                    'Indexed activity, or null when the mirror is disabled or unavailable.',
+                    'Indexed activity, or null when the mirror is disabled or unavailable, or when an unlinked member has service overlapping loaded Hansard coverage.',
                   ),
               })
               .describe('A found member and any indexed activity.'),
@@ -113,6 +116,8 @@ export const getMemberTool = tool('auparl_get_member', {
     );
     if (activity && activity.status !== 'ready') {
       notices.push(activityUnavailableNotice[activity.status]);
+    } else if (activity?.status === 'ready' && activity.missingSeatLink) {
+      notices.push(missingSeatLinkNotice);
     }
     if (results.some((row) => !row.found))
       notices.push('An identifier was not found. Use auparl_search_members to resolve a name.');

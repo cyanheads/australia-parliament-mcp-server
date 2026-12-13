@@ -187,8 +187,15 @@ describe('member and reference tool contracts', () => {
     }
   });
 
-  it('documents complete name words', () => {
+  it('documents complete name words and concrete office_date example without adding schema pattern', () => {
     expect(searchMembersTool.input.shape.name.description).toContain('complete name words');
+    const officeDateDesc = searchMembersTool.input.shape.office_date.description ?? '';
+    expect(officeDateDesc).toContain('2023-06-19');
+    expect(officeDateDesc).toContain('Canberra date (YYYY-MM-DD');
+    expect(officeDateDesc).toContain('Requires office.');
+    expect(
+      searchMembersTool.input.safeParse({ office: 'Minister', office_date: 'not-a-date' }).success,
+    ).toBe(true);
   });
 
   it('keeps latest-party cards and party-only filtering without extra appointment fields', async () => {
@@ -646,6 +653,7 @@ describe('member and reference tool contracts', () => {
         'housing NOT rent',
         'budget OR treasury',
         'parliam*',
+        'query_scope: "text"',
       ],
     ],
     [

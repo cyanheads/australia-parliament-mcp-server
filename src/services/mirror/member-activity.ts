@@ -1,7 +1,9 @@
 /** @fileoverview Batch activity counts across the seat terms of each requested member. */
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { z } from 'zod';
+import { COVERAGE_START, type House } from '../hansard/types.js';
 import type { MemberHistory } from '../members/member-types.js';
+import type { LoadedSittings } from './mirror-page.js';
 import type { MirrorReadProcess } from './mirror-read-process.js';
 
 /** Counts and boundaries of indexed parliamentary activity. */
@@ -39,8 +41,52 @@ const totals = memberStatsSchema.extend({ position: z.number().int() });
 /** Indexed activity counts per member, or the transient mirror state preventing reads. */
 export type MemberStats = z.infer<typeof memberStatsSchema>;
 export type MemberActivityResult =
-  | { status: 'ready'; stats: Map<MemberHistory, MemberStats> }
+  | { status: 'ready'; stats: Map<MemberHistory, MemberStats>; missingSeatLink: boolean }
   | { status: 'initializing' | 'busy' | 'timeout' };
+
+/** Optional query bounds to intersect with loaded Hansard coverage. */
+export interface CoverageBounds {
+  from?: string | undefined;
+  house?: House | undefined;
+  until?: string | undefined;
+}
+
+/** Whether a member with no linked seat terms has service overlapping the queried loaded coverage. */
+export function overlapsLoadedCoverage(
+  member: MemberHistory,
+  latestLoaded: LoadedSittings | undefined,
+  bounds?: CoverageBounds,
+): boolean {
+  if (member.seat_terms.length > 0 || !latestLoaded) return false;
+  const startBound = bounds?.from && bounds.from > COVERAGE_START ? bounds.from : COVERAGE_START;
+  const periodOverlaps = (
+    from: string | null,
+    until: string | null,
+    houseLatest: string | null,
+  ) => {
+    if (!houseLatest) return false;
+    const endBound = bounds?.until && bounds.until < houseLatest ? bounds.until : houseLatest;
+    if (startBound > endBound) return false;
+    if (from === null && until === null && !member.sitting_now) return false;
+    if (from !== null && from > endBound) return false;
+    if (until !== null && until < startBound) return false;
+    return true;
+  };
+  if (member.service.length > 0) {
+    return member.service.some((entry) => {
+      if (bounds?.house && entry.house !== bounds.house) return false;
+      const until = entry.until ?? (!member.sitting_now ? member.until : null);
+      return periodOverlaps(entry.from ?? member.from, until, latestLoaded[entry.house]);
+    });
+  }
+  if (bounds?.house) {
+    if (member.houses.length > 0 && !member.houses.includes(bounds.house)) return false;
+    return periodOverlaps(member.from, member.until, latestLoaded[bounds.house]);
+  }
+  const houses: readonly House[] =
+    member.houses.length > 0 ? member.houses : ['representatives', 'senate'];
+  return houses.some((house) => periodOverlaps(member.from, member.until, latestLoaded[house]));
+}
 
 /** Return one snapshot of counts, or a transient unavailability status when the mirror cannot serve. */
 export async function memberActivity(
@@ -50,7 +96,7 @@ export async function memberActivity(
 ): Promise<MemberActivityResult> {
   const terms = members.map((member) => member.seat_terms.map((term) => term.id));
   try {
-    const { rows } = await reader.read(
+    const { rows, latestLoaded } = await reader.read(
       {
         allRows: [
           `
@@ -80,13 +126,18 @@ export async function memberActivity(
       signal,
     );
     const stats = new Map<MemberHistory, MemberStats>();
+    let missingSeatLink = false;
     for (const row of rows) {
       const { position, ...counts } = totals.parse(row);
       const member = members[position];
       if (!member) throw new Error(`Activity query returned out-of-range position ${position}.`);
+      if (overlapsLoadedCoverage(member, latestLoaded)) {
+        missingSeatLink = true;
+        continue;
+      }
       stats.set(member, counts);
     }
-    return { status: 'ready', stats };
+    return { status: 'ready', stats, missingSeatLink };
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof McpError) {

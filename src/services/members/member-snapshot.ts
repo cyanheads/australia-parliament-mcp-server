@@ -31,6 +31,28 @@ type PartyFilter = { names: string[] } | { error: ReturnType<typeof validationEr
 const yearOnly = /^\d{4}$/u;
 const yearAndMonth = /^\d{4}-(0[1-9]|1[0-2])$/u;
 
+/** Effective date bounds for a seat term after partitioning same-house transition days. */
+export interface SeatTermWindow {
+  readonly exclusive: boolean;
+  readonly from: string | null;
+  readonly until: string | null;
+}
+
+/** Query scope for a seat-term selector, pairing its effective window with sibling same-house terms. */
+export interface SeatTermScope {
+  readonly house: MemberHouse;
+  readonly id: string;
+  readonly otherSameHouseTermIds: readonly string[];
+  readonly window: SeatTermWindow;
+}
+
+/** Check whether a sitting date falls inside a seat term's effective window. */
+export function coversSeatTermWindow(window: SeatTermWindow, date: string): boolean {
+  if (!window.from || date < window.from) return false;
+  if (window.until === null) return true;
+  return window.exclusive ? date < window.until : date <= window.until;
+}
+
 function tokens(value: string): string[] {
   return fold(value).match(/[\p{L}\p{N}]+/gu) ?? [];
 }
@@ -95,6 +117,7 @@ export class MemberSnapshot {
   readonly notices: readonly string[];
   readonly #byId = new Map<string, MemberHistory>();
   readonly #byTerm = new Map<string, SeatTerm>();
+  readonly #termScopes = new Map<string, SeatTermScope>();
   readonly #byNameToken = new Map<string, Set<MemberHistory>>();
   readonly #members: readonly MemberHistory[];
   readonly #sourceParties: MemberData['references']['parties'];
@@ -153,6 +176,40 @@ export class MemberSnapshot {
         this.#byId.set(key, member);
       }
       for (const term of member.seat_terms) this.#byTerm.set(term.id, term);
+      for (const house of ['representatives', 'senate'] as const) {
+        const houseTerms = member.seat_terms.filter((term) => term.house === house);
+        if (!houseTerms.length) continue;
+        const dated = houseTerms
+          .filter((term): term is SeatTerm & { from: string } => term.from !== null)
+          .sort(
+            (a, b) =>
+              a.from.localeCompare(b.from) ||
+              (a.until ?? '9999-12-31').localeCompare(b.until ?? '9999-12-31') ||
+              a.id.localeCompare(b.id),
+          );
+        const windows = new Map<string, SeatTermWindow>();
+        for (const [index, term] of dated.entries()) {
+          const until = term.until ?? (!member.sitting_now ? member.until : null);
+          const next = dated[index + 1];
+          const exclusive = until !== null && next?.from === until;
+          windows.set(term.id, Object.freeze({ from: term.from, until, exclusive }));
+        }
+        for (const term of houseTerms) {
+          const window =
+            windows.get(term.id) ?? Object.freeze({ from: null, until: null, exclusive: false });
+          this.#termScopes.set(
+            term.id,
+            Object.freeze({
+              id: term.id,
+              house,
+              window,
+              otherSameHouseTermIds: Object.freeze(
+                houseTerms.filter((other) => other.id !== term.id).map((other) => other.id),
+              ),
+            }),
+          );
+        }
+      }
       for (const { party } of member.party_service) {
         const name = fold(party);
         if (name && !this.#parties.has(name)) this.#parties.set(name, new Set([name]));
@@ -429,14 +486,19 @@ export class MemberSnapshot {
     };
   }
 
+  /** Return a seat term's effective window and the person's other terms in the same house. */
+  seatTermScope(termId: string): SeatTermScope | undefined {
+    return this.#termScopes.get(shortOpenAustraliaId(fold(termId)));
+  }
+
   /** Check archive seat service. Null means the person's archive terms are unavailable. */
   serviceAtDate(identity: PersonIdentity, house: MemberHouse, date: string): boolean | null {
     const member = this.#lookup(identity);
     if (!member?.seat_terms.length) return null;
     return member.seat_terms.some((term) => {
       if (term.house !== house || (identity.term_id && identity.term_id !== term.id)) return false;
-      const until = term.until ?? (!member.sitting_now ? member.until : null);
-      return covers({ from: term.from, until }, date);
+      const scope = this.#termScopes.get(term.id);
+      return scope !== undefined && coversSeatTermWindow(scope.window, date);
     });
   }
 }

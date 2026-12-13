@@ -21,10 +21,32 @@ function wrapGroup(expression: string): string {
   return expression.includes(' ') ? `(${expression})` : expression;
 }
 
+/** Fields searched by a speech text query. */
+export type SpeechQueryScope = 'all' | 'text';
+
 /** Combine a positive FTS5 expression with an optional OR-joined exclusion list. */
 export function excludeMatch(positive: string, excluded: string): string {
   if (!excluded) return positive;
   return `${wrapGroup(positive)} NOT ${wrapGroup(excluded)}`;
+}
+
+/** Combine one or more clause-level FTS5 expressions with lowest-precedence OR. */
+export function joinClauses(clauses: string[]): string {
+  const [first] = clauses;
+  if (clauses.length === 1 && first !== undefined) return first;
+  return clauses
+    .map((clause) =>
+      clause.includes(' AND ') || clause.includes(' NOT ') || clause.includes(' OR ')
+        ? `(${clause})`
+        : clause,
+    )
+    .join(' OR ');
+}
+
+/** Restrict an FTS5 MATCH expression to the speech body column when requested. */
+export function scopeMatch(expression: string, scope: SpeechQueryScope = 'all'): string {
+  if (!expression || scope !== 'text') return expression;
+  return `text : (${expression})`;
 }
 
 export interface SpeechClause {
@@ -36,12 +58,13 @@ export interface SpeechClause {
 
 export interface CompiledSpeechQuery {
   clauses: SpeechClause[];
-  stem: string;
+  stem: string | null;
 }
 
 type Token =
   | { kind: 'op'; op: 'AND' | 'NOT' | 'OR' }
   | { kind: 'phrase'; expression: string }
+  | { kind: 'prefix'; expression: string }
   | { kind: 'word'; expression: string };
 
 function tokenize(query: string): Token[] {
@@ -87,18 +110,22 @@ function tokenize(query: string): Token[] {
     if (!alphaNumericPattern.test(text) || (prefix && !prefixStemPattern.test(text))) {
       invalidQuery();
     }
-    tokens.push({ kind: 'word', expression: `"${text}"${prefix ? '*' : ''}` });
+    tokens.push({
+      kind: prefix ? 'prefix' : 'word',
+      expression: `"${text}"${prefix ? '*' : ''}`,
+    });
   }
   return tokens;
 }
 
-/** Retain literal phrase boundaries and binary exclusions while compiling the Porter candidate query. */
+/** Retain literal phrase boundaries, unstemmed prefixes and binary exclusions while compiling any Porter candidate query. */
 export function compileSpeechQuery(query: string): CompiledSpeechQuery {
   const tokens = tokenize(query);
   if (!tokens.length) invalidQuery();
 
   const clauses: SpeechClause[] = [];
   const stemClauses: string[] = [];
+  let canStem = true;
   let stemPositive: string[] = [];
   let barePositive: string[] = [];
   let bareExcluded: string[] = [];
@@ -107,11 +134,17 @@ export function compileSpeechQuery(query: string): CompiledSpeechQuery {
   let pendingAnd = false;
   let pendingNot = false;
 
+  const hasPositive = () => barePositive.length > 0 || literalPositive.length > 0;
+
   const finishClause = () => {
-    if (!stemPositive.length || pendingAnd || pendingNot) invalidQuery();
+    if (!hasPositive() || pendingAnd || pendingNot) invalidQuery();
     const bareExcludedExpr = bareExcluded.join(' OR ');
-    // Omit quoted exclusions from Porter stem: stemming is antimonotone under NOT.
-    stemClauses.push(excludeMatch(stemPositive.join(' AND '), bareExcludedExpr));
+    // Omit literal exclusions (antimonotone under NOT) and prefixes (Porter stemming drops prefix hits) from stem.
+    if (stemPositive.length > 0 && canStem) {
+      stemClauses.push(excludeMatch(stemPositive.join(' AND '), bareExcludedExpr));
+    } else {
+      canStem = false;
+    }
     clauses.push({
       bare: barePositive.join(' AND '),
       bareExcluded: bareExcludedExpr,
@@ -132,35 +165,34 @@ export function compileSpeechQuery(query: string): CompiledSpeechQuery {
       if (token.op === 'OR') {
         finishClause();
       } else if (token.op === 'AND') {
-        if (!stemPositive.length || pendingAnd || pendingNot) invalidQuery();
+        if (!hasPositive() || pendingAnd || pendingNot) invalidQuery();
         pendingAnd = true;
       } else {
-        if (!stemPositive.length || pendingNot) invalidQuery();
+        if (!hasPositive() || pendingNot) invalidQuery();
         pendingAnd = false;
         pendingNot = true;
       }
       continue;
     }
     if (pendingNot) {
-      if (token.kind === 'phrase') literalExcluded.push(token.expression);
-      else bareExcluded.push(token.expression);
+      if (token.kind === 'word') bareExcluded.push(token.expression);
+      else literalExcluded.push(token.expression);
       pendingNot = false;
     } else {
       pendingAnd = false;
-      stemPositive.push(token.expression);
-      if (token.kind === 'phrase') literalPositive.push(token.expression);
-      else barePositive.push(token.expression);
+      if (token.kind === 'word') {
+        barePositive.push(token.expression);
+        stemPositive.push(token.expression);
+      } else if (token.kind === 'phrase') {
+        literalPositive.push(token.expression);
+        stemPositive.push(token.expression);
+      } else {
+        literalPositive.push(token.expression);
+      }
     }
   }
   finishClause();
-  const [firstStem] = stemClauses;
-  const stem =
-    stemClauses.length === 1 && firstStem !== undefined
-      ? firstStem
-      : stemClauses
-          .map((clause) => (clause.includes(' NOT ') ? `(${clause})` : clause))
-          .join(' OR ');
-  return { stem, clauses };
+  return { stem: canStem ? joinClauses(stemClauses) : null, clauses };
 }
 
 /** Select a contiguous source slice around the first highlighted body occurrence. */
