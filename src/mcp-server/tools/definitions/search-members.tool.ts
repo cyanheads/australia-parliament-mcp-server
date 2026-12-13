@@ -45,7 +45,7 @@ export const searchMembersTool = tool('auparl_search_members', {
       'Complete words from the role and portfolio of one ministerial or shadow appointment, or its full published title including connector words.',
     ),
     office_date: optionalField(z.string().trim()).describe(
-      'Canberra date (YYYY-MM-DD) covered by the appointment. Requires office.',
+      'Canberra date (YYYY-MM-DD, e.g. 2023-06-19) covered by the appointment. Requires office.',
     ),
     ...pageFields,
   }),

@@ -107,9 +107,19 @@ const namedVoter = z
   })
   .describe('Named voter with identity and historical affiliation where available.');
 export const divisionDetailsSchema = divisionSummarySchema.extend({
-  ayes: z.array(namedVoter).describe('All named aye voters.'),
-  noes: z.array(namedVoter).describe('All named no voters.'),
-  pairs: z.array(z.tuple([namedVoter, namedVoter])).describe('All recorded pairs of members.'),
+  voters_included: z
+    .literal(false)
+    .optional()
+    .describe(
+      'Present as false when include_voters is false and the ayes, noes and pairs lists are omitted.',
+    ),
+  ayes: z
+    .array(namedVoter)
+    .describe('All named aye voters, or empty when include_voters is false.'),
+  noes: z.array(namedVoter).describe('All named no voters, or empty when include_voters is false.'),
+  pairs: z
+    .array(z.tuple([namedVoter, namedVoter]))
+    .describe('All recorded pairs of members, or empty when include_voters is false.'),
   preceding_speech_id: DivisionSchema.shape.preceding_speech_id,
   preceding_question: DivisionSchema.shape.preceding_question.describe(
     'Verbatim excerpt of the preceding speech, cut to its closing paragraph.',
@@ -144,7 +154,12 @@ function divisionVotes(day: Day, division: Division, members: MemberSnapshot) {
   return { ayes, noes, party_tallies: [...tallies.values()] };
 }
 
-export function divisionDetails(day: Day, division: Division, members: MemberSnapshot) {
+export function divisionDetails(
+  day: Day,
+  division: Division,
+  members: MemberSnapshot,
+  { includeVoters = true } = {},
+) {
   const { ayes, noes, party_tallies } = divisionVotes(day, division, members);
   return {
     ...division,
@@ -153,14 +168,17 @@ export function divisionDetails(day: Day, division: Division, members: MemberSna
     date: day.date,
     url: day.url,
     proof: day.proof,
-    ayes,
-    noes,
-    pairs: division.pairs.map(
-      ([one, two]): [ReturnType<typeof enrichVoter>, ReturnType<typeof enrichVoter>] => [
-        enrichVoter(one, day.date, members),
-        enrichVoter(two, day.date, members),
-      ],
-    ),
+    ...(includeVoters ? {} : { voters_included: false as const }),
+    ayes: includeVoters ? ayes : [],
+    noes: includeVoters ? noes : [],
+    pairs: includeVoters
+      ? division.pairs.map(
+          ([one, two]): [ReturnType<typeof enrichVoter>, ReturnType<typeof enrichVoter>] => [
+            enrichVoter(one, day.date, members),
+            enrichVoter(two, day.date, members),
+          ],
+        )
+      : [],
     party_tallies,
   };
 }

@@ -787,6 +787,191 @@ describe('auparl_get_division', () => {
         pair_count: null,
       },
     });
+    expect(result).not.toHaveProperty('division.voters_included');
+    const compactEmpty = getDivisionTool.output.parse(
+      success(
+        await finish(
+          runToolContract(getDivisionTool, {
+            house: 'senate',
+            date,
+            number: 1,
+            include_voters: false,
+          }),
+        ),
+      ),
+    );
+    expect(compactEmpty).toMatchObject({
+      found: true,
+      notices: [expect.stringContaining('include_voters')],
+      division: {
+        voters_included: false,
+        ayes: [],
+        noes: [],
+        pairs: [],
+        party_tallies: [],
+        preceding_question: null,
+        preceding_speech_id: null,
+        preceding_question_is_excerpt: false,
+      },
+    });
+  });
+
+  it('supports compact division view with include_voters false while keeping default responses byte-identical', async () => {
+    routes.set(
+      senateFile,
+      () => new Response(sittingXml(date, 'senate').replaceAll('member/20001', 'lord/99888')),
+    );
+    const defaultReply = await finish(
+      runToolContract(getDivisionTool, { division_id: `senate/${date}.1.4` }),
+    );
+    const defaultData = getDivisionTool.output.parse(success(defaultReply));
+    const explicitTrueReply = await finish(
+      runToolContract(getDivisionTool, {
+        division_id: `senate/${date}.1.4`,
+        include_voters: true,
+      }),
+    );
+    const explicitTrueData = getDivisionTool.output.parse(success(explicitTrueReply));
+
+    expect(defaultData.division).not.toBeNull();
+    expect(Object.hasOwn(defaultData.division ?? {}, 'voters_included')).toBe(false);
+    expect(JSON.stringify(explicitTrueData)).toBe(JSON.stringify(defaultData));
+    expect(contents(explicitTrueReply)).toBe(contents(defaultReply));
+
+    const compactReply = await finish(
+      runToolContract(getDivisionTool, {
+        division_id: `senate/${date}.1.4`,
+        include_voters: false,
+      }),
+    );
+    const compactData = getDivisionTool.output.parse(success(compactReply));
+    expect(compactData).toMatchObject({
+      found: true,
+      house: 'senate',
+      date,
+      division_numbers: [],
+      notices: [expect.stringContaining('include_voters')],
+      division: {
+        id: defaultData.division?.id,
+        number: defaultData.division?.number,
+        venue: defaultData.division?.venue,
+        proof: defaultData.division?.proof,
+        url: defaultData.division?.url,
+        major_heading: defaultData.division?.major_heading,
+        minor_heading: defaultData.division?.minor_heading,
+        time: defaultData.division?.time,
+        bills: defaultData.division?.bills,
+        aye_count: defaultData.division?.aye_count,
+        no_count: defaultData.division?.no_count,
+        teller_aye_count: defaultData.division?.teller_aye_count,
+        teller_no_count: defaultData.division?.teller_no_count,
+        pair_count: defaultData.division?.pair_count,
+        party_tallies: defaultData.division?.party_tallies,
+        preceding_speech_id: defaultData.division?.preceding_speech_id,
+        preceding_question: defaultData.division?.preceding_question,
+        preceding_question_is_excerpt: defaultData.division?.preceding_question_is_excerpt,
+        voters_included: false,
+        ayes: [],
+        noes: [],
+        pairs: [],
+      },
+    });
+    expect(contents(compactReply)).toContain('"voters_included": false');
+    expect(contents(compactReply)).toContain(`[${dayUrl}](<${dayUrl}>)`);
+    expect(contents(compactReply)).toContain(`[${billUrl}](<${billUrl}>)`);
+
+    // Missing division on an existing sitting with include_voters: false emits no voter-omission notice.
+    const missingDivision = getDivisionTool.output.parse(
+      success(
+        await finish(
+          runToolContract(getDivisionTool, {
+            division_id: `senate/${date}.1.99`,
+            include_voters: false,
+          }),
+        ),
+      ),
+    );
+    expect(missingDivision).toMatchObject({
+      found: false,
+      division: null,
+      division_numbers: [9],
+      notices: ['No division matched. Select one of the available division numbers for this day.'],
+    });
+
+    // Non-sitting date with include_voters: false emits no voter-omission notice.
+    const outOfCoverage = getDivisionTool.output.parse(
+      success(
+        await runToolContract(getDivisionTool, {
+          house: 'senate',
+          date: '2005-01-01',
+          number: 1,
+          include_voters: false,
+        }),
+      ),
+    );
+    expect(outOfCoverage).toMatchObject({
+      found: false,
+      division: null,
+      division_numbers: [],
+      notices: ['Hansard coverage begins on 2006-02-07.'],
+    });
+
+    // Invalid boolean input fails schema validation before touching network.
+    fetchMock.mockClear();
+    const invalidInput: Record<string, unknown> = {
+      division_id: `senate/${date}.1.4`,
+      include_voters: 'maybe',
+    };
+    const invalidFlag = await runToolContract(getDivisionTool, invalidInput);
+    expect(invalidFlag.isError).toBe(true);
+    expect(invalidFlag.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.InvalidParams,
+        data: { issues: [{ path: ['include_voters'] }] },
+      },
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('documents concrete live-valid examples in date and position-ID descriptions without adding schema patterns', () => {
+    const sittingDateDesc = getSittingTool.input.shape.date.description ?? '';
+    const sittingSpeechDesc = getSittingTool.input.shape.speech_id.description ?? '';
+    const sittingStartOptions = getSittingTool.input.shape.start.unwrap().options;
+    const sittingStartStringDesc = sittingStartOptions[1]?.description ?? '';
+    const divisionDateDesc = getDivisionTool.input.shape.date.description ?? '';
+    const divisionIdDesc = getDivisionTool.input.shape.division_id.description ?? '';
+
+    expect(sittingDateDesc).toContain('2023-06-19');
+    expect(sittingDateDesc).toContain('Canberra');
+    expect(sittingSpeechDesc).toContain('representatives/2026-11-26.3.3');
+    expect(sittingSpeechDesc).toContain('uk.org.publicwhip/');
+    expect(sittingSpeechDesc).toContain('auparl_search_speeches');
+    expect(sittingSpeechDesc).toContain('auparl_get_sitting');
+    expect(sittingSpeechDesc).toContain('Omit house and date.');
+    expect(sittingStartStringDesc).toContain('representatives/2026-11-26.3.3');
+    expect(sittingStartStringDesc).toContain('uk.org.publicwhip/');
+    expect(sittingStartStringDesc).toContain('auparl_get_sitting');
+    expect(sittingStartStringDesc).toContain('auparl_search_speeches');
+
+    expect(divisionDateDesc).toContain('2023-06-19');
+    expect(divisionIdDesc).toContain('representatives/2026-11-26.13.1');
+    expect(divisionIdDesc).not.toContain('2026-11-26.3.3');
+    expect(divisionIdDesc).toContain('uk.org.publicwhip/');
+    expect(divisionIdDesc).toContain('auparl_get_sitting');
+    expect(divisionIdDesc).toContain('auparl_search_divisions');
+    expect(divisionIdDesc).toContain('Omit house, date and number.');
+
+    // Step 1 must not tighten input schemas with regex constraints.
+    expect(getSittingTool.input.safeParse({ house, date: 'not-a-date' }).success).toBe(true);
+    expect(getSittingTool.input.safeParse({ speech_id: '2023-09-04.1.1' }).success).toBe(true);
+    expect(
+      getSittingTool.input.safeParse({ house, date, include_text: true, start: '2023-09-04.1.1' })
+        .success,
+    ).toBe(true);
+    expect(getDivisionTool.input.safeParse({ house, date: 'not-a-date', number: 1 }).success).toBe(
+      true,
+    );
+    expect(getDivisionTool.input.safeParse({ division_id: '2023-09-04.1.1' }).success).toBe(true);
   });
 
   it.each([

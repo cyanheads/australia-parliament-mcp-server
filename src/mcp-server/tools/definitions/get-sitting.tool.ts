@@ -54,9 +54,11 @@ export const getSittingTool = tool('auparl_get_sitting', {
   annotations,
   input: z.object({
     house: optionalField(HouseSchema).describe('House for a date lookup. Omit with speech_id.'),
-    date: optionalField(z.string().trim()).describe('Sitting date in Canberra (YYYY-MM-DD).'),
+    date: optionalField(z.string().trim()).describe(
+      'Sitting date in Canberra (YYYY-MM-DD, e.g. 2023-06-19).',
+    ),
     speech_id: optionalField(z.string().trim()).describe(
-      'House-qualified speech ID from auparl_search_speeches or a full OpenAustralia speech ID. Omit house and date.',
+      'House-qualified speech ID (e.g. representatives/2026-11-26.3.3) or full OpenAustralia speech ID (uk.org.publicwhip/...) from auparl_search_speeches or auparl_get_sitting outline. Omit house and date.',
     ),
     outline: z
       .enum(['headings', 'page', 'full', 'none'])
@@ -89,7 +91,9 @@ export const getSittingTool = tool('auparl_get_sitting', {
           .string()
           .trim()
           .transform((value) => value || undefined)
-          .describe('House-qualified ID of a speech in this sitting.'),
+          .describe(
+            'House-qualified speech ID (e.g. representatives/2026-11-26.3.3) or full OpenAustralia speech ID (uk.org.publicwhip/...) from auparl_get_sitting outline or auparl_search_speeches.',
+          ),
       ])
       .optional()
       .describe(

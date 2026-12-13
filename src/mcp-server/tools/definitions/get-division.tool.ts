@@ -15,11 +15,13 @@ import {
 
 export const getDivisionTool = tool('auparl_get_division', {
   description:
-    'Read a recorded House or Senate division by house, sitting date and division number, or by house-qualified division ID. Includes every named aye, no and pair, historical party tallies, bills, and the closing paragraph of the preceding speech.',
+    'Read a recorded House or Senate division by house, sitting date and division number, or by house-qualified division ID. Returns every named aye, no and pair by default, or set include_voters to false for a compact view with counts, historical party tallies, bills, and the closing paragraph of the preceding speech.',
   annotations,
   input: z.object({
     house: optionalField(HouseSchema).describe('House for a date-and-number lookup.'),
-    date: optionalField(z.string().trim()).describe('Sitting date in YYYY-MM-DD form.'),
+    date: optionalField(z.string().trim()).describe(
+      'Sitting date in YYYY-MM-DD form (e.g. 2023-06-19).',
+    ),
     number: z
       .number()
       .int()
@@ -27,8 +29,14 @@ export const getDivisionTool = tool('auparl_get_division', {
       .optional()
       .describe('Number of the division on that sitting day.'),
     division_id: optionalField(z.string().trim()).describe(
-      'House-qualified division ID from auparl_get_sitting or auparl_search_divisions, or a full OpenAustralia division ID. Omit house, date and number.',
+      'House-qualified division ID (e.g. representatives/2026-11-26.13.1) or full OpenAustralia division ID (uk.org.publicwhip/...) from auparl_get_sitting or auparl_search_divisions. Omit house, date and number.',
     ),
+    include_voters: z
+      .boolean()
+      .default(true)
+      .describe(
+        'Include named aye, no and pair lists. Set to false for counts, historical party tallies, bills and the preceding speech excerpt without individual voters.',
+      ),
   }),
   output: z.object({
     found: z.boolean().describe('Whether the requested division was present in the sitting.'),
@@ -100,10 +108,14 @@ export const getDivisionTool = tool('auparl_get_division', {
     }
     const members = await getMembersService().snapshot(ctx.signal);
     notices.push(...members.notices);
+    if (!input.include_voters)
+      notices.push(
+        'Individual aye, no and pair voter lists were omitted because include_voters is false. Reported counts and party_tallies reflect all recorded voters.',
+      );
     return {
       ...base,
       found: true,
-      division: divisionDetails(day, match, members),
+      division: divisionDetails(day, match, members, { includeVoters: input.include_voters }),
       division_numbers: [],
     };
   },
