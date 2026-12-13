@@ -46,7 +46,7 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 
 ### `auparl_search_speeches` <sub>tool</sub>
 
-- `query` accepts stemmed words, quoted words or phrases for unstemmed matches, uppercase `AND`, binary `NOT`, uppercase `OR` (lowest precedence), and a trailing `*` (`NEAR` and `-term` are rejected); omit it to browse by filters: `house`, `from` / `until`, `speaker` (name, PHID, or prefixed OpenAustralia ID), `party` (as of the sitting date), `venue`, `heading` (whole words or trailing-`*` prefixes), `bill` (ParlInfo ID or whole title words / trailing-`*` prefixes), `talk_type`. Interjections are left out unless `talk_type` asks for them
+- `query` accepts stemmed words, quoted words or phrases and trailing-`*` prefixes for unstemmed matches (including under `NOT`), uppercase `AND`, binary `NOT`, and uppercase `OR` (lowest precedence; `NEAR` and `-term` are rejected); omit it to browse by filters: `house`, `from` / `until`, `speaker` (name, PHID, or prefixed OpenAustralia ID), `party` (as of the sitting date), `venue`, `heading` (whole words or trailing-`*` prefixes), `bill` (ParlInfo ID or whole title words / trailing-`*` prefixes), `talk_type`. Set `query_scope: "text"` (requires `query`) to match `query` and `NOT` exclusions against spoken speech body only rather than `all` (text, headings, and speaker name), keeping `heading` and `speaker` filters independent. Interjections are left out unless `talk_type` asks for them
 - Each row holds a verbatim excerpt marked by `excerpt` (`match` or `opening`), `cut_start`, and `cut_end`, or the whole speech with `include_full_text: true`. `order` is `newest` (default) or `relevance`, which needs a `query`
 - Up to 100 rows per page (default 25) with an exact `total` and `next_offset`. A speaker name that matches several people fails as `ambiguous_member` with the candidates
 
@@ -71,7 +71,7 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 ### `auparl_get_division` <sub>tool</sub>
 
 - Select by `house`, `date`, and `number`, or by `division_id` alone
-- Named `ayes`, `noes`, and `pairs` (a pair has no side), each voter with PHID, OpenAustralia IDs, and party on the day. `party_tallies` count the listed voters and sit beside the reported `aye_count`, `no_count`, and teller counts; `preceding_question` quotes the closing paragraph of the speech before the vote
+- Named `ayes`, `noes`, and `pairs` (a pair has no side), each voter with PHID, OpenAustralia IDs, and party on the day. Set `include_voters: false` for a compact view with counts, `party_tallies`, headings, `bills`, and `preceding_question` / `preceding_speech_id` (empty `ayes`/`noes`/`pairs`, `voters_included: false`, and an omission notice; `voters_included` is omitted when `include_voters` is `true`, and the notice is omitted when `found` is `false`). `party_tallies` count the listed voters and sit beside the reported `aye_count`, `no_count`, and teller counts; `preceding_question` quotes the closing paragraph of the speech before the vote
 - `found: false` lists the day's `division_numbers`, or gives `before` / `after` for a non-sitting date
 
 ---
@@ -87,7 +87,7 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 ### `auparl_get_member` <sub>tool</sub>
 
 - Supply PHIDs (`00AOU`, including all-digit PHIDs) or OpenAustralia `person/`, `member/`, and `lord/` IDs. The first 25 are answered in order. Resubmit `deferred_ids` for the rest. An `invalid_id` error identifies every malformed entry by its zero-based position, including deferred entries.
-- Each result is `found: true` with `member` (service, dated party, positions, ministries and shadow ministries, OpenAustralia seat terms) or `found: false`. With a ready mirror, `activity` adds speech and recorded-vote counts with first and last dates; pairs don't count as votes
+- Each result is `found: true` with `member` (service, dated party, positions, ministries and shadow ministries, OpenAustralia seat terms) or `found: false`. With a ready mirror, `activity` adds speech and recorded-vote counts with first and last dates; pairs don't count as votes. If a member has no linked OpenAustralia seat terms yet (`seat_terms: []`) and service overlapping loaded Hansard coverage, `activity` is `null` with a missing-link notice rather than zero counts
 
 ---
 
@@ -219,9 +219,9 @@ npx -y @cyanheads/australia-parliament-mcp-server mirror init
 npx -y @cyanheads/australia-parliament-mcp-server mirror verify
 ```
 
-Then give the server the same two variables: an `env` entry in the client config, `-e` flags on `claude mcp add`, or the Claude Code plugin's settings. Codex forwards them from the shell it starts in. An HTTP server refreshes the mirror daily at 03:15 UTC; under stdio, run `mirror refresh` yourself. A failed refresh keeps the last good copy, and `auparl_list_reference` with `topic: "coverage"` shows the latest available and loaded dates and any failed days.
+Then give the server the same two variables: an `env` entry in the client config, `-e` flags on `claude mcp add`, or the Claude Code plugin's settings. Codex forwards them from the shell it starts in. An HTTP server refreshes the mirror daily at 03:15 UTC; under stdio, run `mirror refresh` yourself. A failed refresh keeps the last good copy, `mirror verify` checks SQLite integrity and each active FTS5 index (reporting per-index `'rebuild'` repair commands on corruption), and `auparl_list_reference` with `topic: "coverage"` shows the latest available and loaded dates and any failed days.
 
-On startup, a mirror-enabled server indexes the locally stored words for quoted searches. An interrupted build resumes at the next startup. Allow about 550 MiB of additional space for an existing mirror through November 2026. Searches remain available while it builds.
+On startup, a mirror-enabled server indexes the locally stored words for quoted and prefix searches. An interrupted build resumes at the next startup. Allow about 550 MiB of additional space for an existing mirror through November 2026. Searches remain available while it builds.
 
 For Docker, mount a persistent volume the container's `bun` user can write, and use the same volume and path for the import and the server:
 
