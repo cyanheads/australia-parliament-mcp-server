@@ -33,6 +33,15 @@ function title(node: Element): string {
   return value;
 }
 
+/** Deletes upstream line breaks inside `<bill>` titles while keeping other whitespace intact. */
+function billTitle(node: Element): string {
+  const value = xmlText(node.children)
+    .replace(/[\r\n]/gu, '')
+    .trim();
+  if (!value) sourceFormat('A Hansard source title or name is empty.');
+  return value;
+}
+
 function count(value: string | undefined): number | null {
   if (value === undefined) return null;
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -57,7 +66,7 @@ function bills(node: Element): BillTag[] {
     const id = bill.attributes.id?.trim() || null;
     const link = id ? sourceLink(bill.attributes.url) : null;
     const url = link && !/\/billhome\/?(?:[?#]|$)/iu.test(link) ? link : null;
-    return { id, title: title(bill), url };
+    return { id, title: billTitle(bill), url };
   });
 }
 

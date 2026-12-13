@@ -51,13 +51,13 @@ export function matchesParsedSitting(parsed: SittingDay, verified: SittingDay): 
 }
 
 /**
- * Folds a debate's `[...primaries, ...cognates]` title tuple, or null if debateinfo is malformed.
- * Every direct `debateinfo > title` is a primary part in source order, as openaustralia-parser joins
+ * Folds a debate or subdebate's `[...primaries, ...cognates]` title tuple, or null if malformed.
+ * Every direct `<infoTag> > title` is a primary part in source order, as openaustralia-parser joins
  * them with `; ` before appending cognate titles. No primary title, or a part that folds empty, is
  * malformed.
  */
-function debateTitles(debate: Element): string[] | null {
-  const info = elements(debate.children, 'debateinfo');
+function headingTitles(node: Element, infoTag: 'debateinfo' | 'subdebateinfo'): string[] | null {
+  const info = elements(node.children, infoTag);
   const primary = elements(
     info.flatMap(({ children }) => children),
     'title',
@@ -83,6 +83,112 @@ function hasEmittingContent(node: Element, emittingTags: ReadonlySet<string>): b
   return false;
 }
 
+/**
+ * Collects the ordered minor-heading tuple stream (`null` for a direct emission outside any
+ * subdebate) for one debate or subdebate, or null if any emitting subdebate has malformed
+ * `<subdebateinfo>`.
+ */
+function minorStream(
+  node: Element,
+  emittingTags: ReadonlySet<string>,
+): (readonly string[] | null)[] | null {
+  const stream: (readonly string[] | null)[] = [];
+  for (const child of elements(node.children)) {
+    if (emittingTags.has(child.tag)) {
+      stream.push(null);
+    } else if (SUBDEBATE_TAGS.has(child.tag)) {
+      const nested = minorStream(child, emittingTags);
+      if (!nested) return null;
+      if (nested.length === 0) continue;
+      const subTitles = headingTitles(child, 'subdebateinfo');
+      if (!subTitles) return null;
+      for (const tuple of nested) {
+        stream.push(tuple === null ? subTitles : [...subTitles, ...tuple]);
+      }
+    }
+  }
+  return stream;
+}
+
+/** Collapses adjacent equal minor-heading tuples while retaining `null` direct-emission breaks. */
+function collapseMinorStream(
+  stream: readonly (readonly string[] | null)[],
+): (readonly string[] | null)[] {
+  const collapsed: (readonly string[] | null)[] = [];
+  for (const item of stream) {
+    const previous = collapsed.at(-1);
+    const same =
+      previous !== undefined &&
+      (previous === null ? item === null : item !== null && sameTuple(previous, item));
+    if (!same) collapsed.push(item);
+  }
+  return collapsed;
+}
+
+/** Resolves a boundary inside a merged major heading, or null when ambiguous or malformed. */
+function mergedMajorBoundary(
+  day: SittingDay,
+  first: SittingDay['headings'][number],
+  nextMajorOrdinal: number,
+  lastChamberDebate: Element,
+  openingSecondDebates: readonly Element[],
+  emittingTags: ReadonlySet<string>,
+): number | null {
+  const chamberStream = minorStream(lastChamberDebate, emittingTags);
+  if (!chamberStream || chamberStream.length === 0) return null;
+  const secondStream: (readonly string[] | null)[] = [];
+  for (const debate of openingSecondDebates) {
+    const stream = minorStream(debate, emittingTags);
+    if (!stream) return null;
+    secondStream.push(...stream);
+  }
+  const secondFirst = secondStream[0];
+  if (!secondFirst) return null;
+  const chamberLast = chamberStream.at(-1);
+  if (chamberLast && sameTuple(chamberLast, secondFirst)) return null;
+
+  const secondMinors = collapseMinorStream(secondStream).filter((tuple) => tuple !== null);
+  if (secondMinors.length === 0) return null;
+
+  const sectionHeadings = day.headings.filter(
+    ({ ordinal }) => ordinal > first.ordinal && ordinal < nextMajorOrdinal,
+  );
+  if (
+    sectionHeadings.some(
+      ({ level, major_heading_id }) => level !== 'minor' || major_heading_id !== first.id,
+    ) ||
+    day.speeches.some(
+      ({ ordinal, major_heading }) =>
+        ordinal > first.ordinal && ordinal < nextMajorOrdinal && major_heading !== first.title,
+    ) ||
+    day.divisions.some(
+      ({ ordinal, major_heading }) =>
+        ordinal > first.ordinal && ordinal < nextMajorOrdinal && major_heading !== first.title,
+    )
+  ) {
+    return null;
+  }
+
+  if (secondMinors.length > sectionHeadings.length) return null;
+  const trailingMinors = sectionHeadings.slice(-secondMinors.length);
+  if (
+    !secondMinors.every((titles, index) => {
+      const candidate = trailingMinors[index]?.title.split(';').map(foldTitle);
+      return candidate !== undefined && sameTuple(titles, candidate);
+    })
+  ) {
+    return null;
+  }
+
+  const boundary = trailingMinors[0]?.ordinal;
+  if (boundary === undefined) return null;
+  const hasChamberProceeding =
+    day.headings.some(({ ordinal }) => ordinal > first.ordinal && ordinal < boundary) ||
+    day.speeches.some(({ ordinal }) => ordinal > first.ordinal && ordinal < boundary) ||
+    day.divisions.some(({ ordinal }) => ordinal > first.ordinal && ordinal < boundary);
+  return hasChamberProceeding ? boundary : null;
+}
+
 /** First ordinal of the second venue, Infinity when none sat, or null when the split is unknown. */
 function venueBoundary(day: SittingDay, origXml: string): number | null {
   const children = elements(xmlRoot(origXml, 'hansard').children);
@@ -102,36 +208,62 @@ function venueBoundary(day: SittingDay, origXml: string): number | null {
     second.length > 1
   )
     return null;
+  const [mainVenue] = main;
   const [secondVenue] = second;
+  if (!mainVenue) return null;
   if (!secondVenue) return Number.POSITIVE_INFINITY;
 
   const emittingTags =
     secondVenue.tag === 'maincomm.xscript' && day.date < REWRITER_START_DATE
       ? LEGACY_EMITTING_TAGS
       : REWRITTEN_EMITTING_TAGS;
-  const debates = elements(secondVenue.children, 'debate');
-  const titleTuples: string[][] = [];
-  for (const debate of debates) {
-    const titles = debateTitles(debate);
+  const groups: { titles: string[]; debates: Element[] }[] = [];
+  for (const debate of elements(secondVenue.children, 'debate')) {
+    const titles = headingTitles(debate, 'debateinfo');
     if (!titles) return null;
     if (!hasEmittingContent(debate, emittingTags)) continue;
-    const previous = titleTuples.at(-1);
-    if (previous && sameTuple(previous, titles)) continue;
-    titleTuples.push(titles);
+    const previous = groups.at(-1);
+    if (previous && sameTuple(previous.titles, titles)) {
+      previous.debates.push(debate);
+    } else {
+      groups.push({ titles, debates: [debate] });
+    }
   }
   const major = day.headings.filter(({ level }) => level === 'major');
-  if (titleTuples.length === 0 || titleTuples.length > major.length) return null;
-  const trailing = major.slice(-titleTuples.length);
+  const firstGroup = groups[0];
+  if (!firstGroup || groups.length > major.length) return null;
+  const trailing = major.slice(-groups.length);
   if (
-    !titleTuples.every((titles, index) => {
+    !groups.every(({ titles }, index) => {
       const candidate = trailing[index]?.title.split(';').map(foldTitle);
       return candidate !== undefined && sameTuple(titles, candidate);
     })
   )
     return null;
   const first = trailing[0];
-  return first && day.divisions.every(({ ordinal }) => ordinal < first.ordinal)
-    ? first.ordinal
+  if (!first) return null;
+
+  const lastChamberDebate = elements(mainVenue.children, 'debate').findLast((debate) =>
+    hasEmittingContent(debate, emittingTags),
+  );
+
+  let boundary: number | null = first.ordinal;
+  if (lastChamberDebate) {
+    const chamberTitles = headingTitles(lastChamberDebate, 'debateinfo');
+    if (!chamberTitles) return null;
+    if (sameTuple(chamberTitles, firstGroup.titles)) {
+      boundary = mergedMajorBoundary(
+        day,
+        first,
+        trailing[1]?.ordinal ?? Number.POSITIVE_INFINITY,
+        lastChamberDebate,
+        firstGroup.debates,
+        emittingTags,
+      );
+    }
+  }
+  return boundary !== null && day.divisions.every(({ ordinal }) => ordinal < boundary)
+    ? boundary
     : null;
 }
 

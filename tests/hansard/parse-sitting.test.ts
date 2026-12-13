@@ -549,4 +549,443 @@ describe('parseSitting', () => {
       });
     });
   });
+
+  describe('characterization of bill titles, voter names and unmerged chamber endings', () => {
+    it('preserves voter names verbatim after trimming and rejects empty bill or member text', () => {
+      const xml = sittingXml(date).replace(
+        '<member id="uk.org.publicwhip/member/20001">Ms McKay</member>',
+        '<member id="uk.org.publicwhip/member/20001">  Ms\nMcKay  </member>',
+      );
+      const day = parseSitting(house, xml);
+      expect(day.divisions[0]?.ayes[0]?.name).toBe('Ms\nMcKay');
+
+      const emptyBill = sittingXml(date).replace('>First Bill</bill>', '>   </bill>');
+      expect(() => parseSitting(house, emptyBill)).toThrow(
+        expect.objectContaining({
+          data: expect.objectContaining({ reason: 'upstream_format', retryable: false }),
+        }),
+      );
+    });
+
+    it('keeps unmerged House splits when chamber ends with a different emitting debate and trailing non-emitting debate', () => {
+      const dayDate = '2021-06-16';
+      const prefix = `uk.org.publicwhip/debate/${dayDate}`;
+      const scraped = `<debates date="${dayDate}" proof="0" url="https://www.aph.gov.au/hansard/example">
+        <major-heading id="${prefix}.1.0">ADJOURNMENT</major-heading>
+        <speech id="${prefix}.1.1" nospeaker="true"><p>Chamber adjournment.</p></speech>
+        <major-heading id="${prefix}.2.0">CONSTITUENCY STATEMENTS</major-heading>
+        <minor-heading id="${prefix}.2.1">Electorate Matters</minor-heading>
+        <speech id="${prefix}.2.2" nospeaker="true"><p>Fed chamber statement.</p></speech>
+      </debates>`;
+      const orig = `<hansard>
+        <session.header><chamber>HOUSE OF REPS</chamber><date>${dayDate}</date></session.header>
+        <chamber.xscript>
+          <debate><debateinfo><title>ADJOURNMENT</title></debateinfo><speech/></debate>
+          <debate><debateinfo><title>NOTICES</title></debateinfo><debate.text/></debate>
+        </chamber.xscript>
+        <fedchamb.xscript>
+          <debate><debateinfo><title>CONSTITUENCY STATEMENTS</title></debateinfo>
+            <subdebate.1><subdebateinfo><title>Electorate Matters</title></subdebateinfo><speech/></subdebate.1>
+          </debate>
+        </fedchamb.xscript>
+      </hansard>`;
+      const day = parseSitting({ house: 'representatives', date: dayDate }, scraped, orig);
+      expect(day.venue_known).toBe(true);
+      expect(day.headings.map(({ title, venue }) => [title, venue])).toEqual([
+        ['ADJOURNMENT', 'chamber'],
+        ['CONSTITUENCY STATEMENTS', 'federation_chamber'],
+        ['Electorate Matters', 'federation_chamber'],
+      ]);
+    });
+  });
+
+  describe('bill-tag line-break cleanup', () => {
+    it('deletes LF, CRLF and numeric line breaks from bill titles before trimming while preserving non-linebreak whitespace', () => {
+      const dayDate = '2008-05-13';
+      const prefix = `uk.org.publicwhip/debate/${dayDate}`;
+      const xml = `<debates date="${dayDate}" proof="0" url="https://www.aph.gov.au/hansard/example">
+        <major-heading id="${prefix}.1.0">Appropriation Bill (No. 3) 2006-2007</major-heading>
+        <bills>
+          <bill id="R2710" url="${billUrl}">\nAppropriation Bill (No\n. 3) 2006-2007\n\n</bill>
+          <bill id="R2975">\nAppropriation&#160;\n (Parliamentary Departments) Bill (No. 1) 2008-2009\r\n</bill>
+          <bill id="R4548">\nCompetition and Consumer Amendment Bill (NO&#13;\n. 1) 2011\n</bill>
+          <bill id="R4503">\nMilitary Rehabilitation and Compensation Amendment (MRCA\nSupplement) Bill 2011\n</bill>
+        </bills>
+        <minor-heading id="${prefix}.1.1">Second Reading</minor-heading>
+        <bills>
+          <bill>\nAppropriation Bill (No\n. 4) 2006-2007\n</bill>
+          <bill>Appropriation Bill (No. 4) 2006-2007</bill>
+        </bills>
+        <speech id="${prefix}.1.2" nospeaker="true"><p>Second reading speech.</p></speech>
+        <division id="${prefix}.1.3" divdate="${dayDate}" divnumber="1">
+          <divisioncount ayes="70" noes="60"/>
+          <bills><bill id="R2710">\nAppropriation Bill (No\r\n. 3) 2006-2007\n</bill></bills>
+        </division>
+      </debates>`;
+      const day = parseSitting({ house: 'representatives', date: dayDate }, xml);
+      expect(day.bills.map(({ id, title }) => [id, title])).toEqual([
+        ['R2710', 'Appropriation Bill (No. 3) 2006-2007'],
+        ['R2975', 'Appropriation\u00a0 (Parliamentary Departments) Bill (No. 1) 2008-2009'],
+        ['R4548', 'Competition and Consumer Amendment Bill (NO. 1) 2011'],
+        ['R4503', 'Military Rehabilitation and Compensation Amendment (MRCASupplement) Bill 2011'],
+        [null, 'Appropriation Bill (No. 4) 2006-2007'],
+      ]);
+      expect(day.headings[0]?.bills.map(({ title }) => title)).toEqual([
+        'Appropriation Bill (No. 3) 2006-2007',
+        'Appropriation\u00a0 (Parliamentary Departments) Bill (No. 1) 2008-2009',
+        'Competition and Consumer Amendment Bill (NO. 1) 2011',
+        'Military Rehabilitation and Compensation Amendment (MRCASupplement) Bill 2011',
+        'Appropriation Bill (No. 4) 2006-2007',
+      ]);
+      expect(day.headings[1]?.bills).toEqual([
+        { id: null, title: 'Appropriation Bill (No. 4) 2006-2007', url: null },
+      ]);
+      expect(day.speeches[0]?.bills).toEqual([
+        { id: null, title: 'Appropriation Bill (No. 4) 2006-2007', url: null },
+      ]);
+      expect(day.divisions[0]?.bills).toEqual([
+        { id: 'R2710', title: 'Appropriation Bill (No. 3) 2006-2007', url: null },
+      ]);
+    });
+
+    it('rejects a bill tag that becomes empty after deleting line breaks', () => {
+      const xml = sittingXml(date).replace('>First Bill</bill>', '>\r\n&#13;\n  </bill>');
+      expect(() => parseSitting(house, xml)).toThrow(
+        expect.objectContaining({
+          data: expect.objectContaining({ reason: 'upstream_format', retryable: false }),
+        }),
+      );
+    });
+  });
+
+  describe('House venue split inside a merged major heading', () => {
+    const buildMergedScraped = (dayDate: string, bodyXml: string) =>
+      `<debates date="${dayDate}" proof="0" url="https://www.aph.gov.au/hansard/example">${bodyXml}</debates>`;
+    const buildOrig = (
+      dayDate: string,
+      chamberXml: string,
+      secondXml: string,
+      secondTag = 'fedchamb.xscript',
+    ) =>
+      `<hansard><session.header><chamber>HOUSE OF REPS</chamber><date>${dayDate}</date></session.header><chamber.xscript>${chamberXml}</chamber.xscript><${secondTag}>${secondXml}</${secondTag}></hansard>`;
+
+    it.each([
+      ['with chamber divisions before the boundary', true],
+      ['without chamber divisions', false],
+    ])(
+      'splits a merged major heading at Federation Chamber first trailing minor heading (%s)',
+      (_label, includeDivision) => {
+        const dayDate = '2021-06-17';
+        const prefix = `uk.org.publicwhip/debate/${dayDate}`;
+        const divisionXml = includeDivision
+          ? `<division id="${prefix}.2.4" divdate="${dayDate}" divnumber="10"><divisioncount ayes="72" noes="65"/></division>`
+          : '';
+        const scraped = buildMergedScraped(
+          dayDate,
+          `<major-heading id="${prefix}.1.0">QUESTIONS WITHOUT NOTICE</major-heading>
+           <speech id="${prefix}.1.1" nospeaker="true"><p>Question.</p></speech>
+           <major-heading id="${prefix}.2.0">BILLS</major-heading>
+           <minor-heading id="${prefix}.2.1">Treasury Laws Amendment Bill 2020; Second Reading</minor-heading>
+           <speech id="${prefix}.2.2" nospeaker="true"><p>Chamber bill speech.</p></speech>
+           <minor-heading id="${prefix}.2.3">Treasury Laws Amendment Bill 2020; Third Reading</minor-heading>
+           ${divisionXml}
+           <minor-heading id="${prefix}.2.5">Appropriation Bill (No. 1) 2021-2022; Consideration in Detail</minor-heading>
+           <speech id="${prefix}.2.6" nospeaker="true"><p>Fed chamber speech 1.</p></speech>
+           <speech id="${prefix}.2.7" nospeaker="true"><p>Fed chamber speech 2.</p></speech>`,
+        );
+        const orig = buildOrig(
+          dayDate,
+          `<debate><debateinfo><title>QUESTIONS WITHOUT NOTICE</title></debateinfo><speech/></debate>
+           <debate><debateinfo><title>BILLS</title></debateinfo>
+             <subdebate.1><subdebateinfo><title>Treasury Laws Amendment Bill 2020</title></subdebateinfo>
+               <subdebate.2><subdebateinfo><title>Second Reading</title></subdebateinfo><speech/></subdebate.2>
+               <subdebate.2><subdebateinfo><title>Third Reading</title></subdebateinfo><speech/>${includeDivision ? '<division/>' : ''}</subdebate.2>
+             </subdebate.1>
+             <subdebate.1><subdebateinfo><title>Returned from Senate</title></subdebateinfo><subdebate.text/></subdebate.1>
+           </debate>
+           <debate><debateinfo><title>NOTICES</title></debateinfo><debate.text/></debate>`,
+          `<debate><debateinfo><title>BILLS</title></debateinfo>
+             <subdebate.1><subdebateinfo><title>Appropriation Bill (No. 1) 2021-2022</title></subdebateinfo>
+               <subdebate.2><subdebateinfo><title>Consideration in Detail</title></subdebateinfo><speech/></subdebate.2>
+               <subdebate.2><subdebateinfo><title>Consideration in Detail</title></subdebateinfo><speech/></subdebate.2>
+             </subdebate.1>
+           </debate>`,
+        );
+        const day = parseSitting({ house: 'representatives', date: dayDate }, scraped, orig);
+        expect(day.venue_known).toBe(true);
+        expect(day.headings.map(({ title, venue }) => [title, venue])).toEqual([
+          ['QUESTIONS WITHOUT NOTICE', 'chamber'],
+          ['BILLS', 'chamber'],
+          ['Treasury Laws Amendment Bill 2020; Second Reading', 'chamber'],
+          ['Treasury Laws Amendment Bill 2020; Third Reading', 'chamber'],
+          ['Appropriation Bill (No. 1) 2021-2022; Consideration in Detail', 'federation_chamber'],
+        ]);
+        expect(day.speeches.map(({ venue }) => venue)).toEqual([
+          'chamber',
+          'chamber',
+          'federation_chamber',
+          'federation_chamber',
+        ]);
+        if (includeDivision) {
+          expect(day.divisions[0]?.venue).toBe('chamber');
+        }
+      },
+    );
+
+    it('concatenates consecutive same-title opening second-venue debates and splits before following major headings', () => {
+      const dayDate = '2021-06-17';
+      const prefix = `uk.org.publicwhip/debate/${dayDate}`;
+      const scraped = buildMergedScraped(
+        dayDate,
+        `<major-heading id="${prefix}.1.0">BILLS</major-heading>
+         <minor-heading id="${prefix}.1.1">Chamber Bill; Second Reading</minor-heading>
+         <speech id="${prefix}.1.2" nospeaker="true"><p>Chamber.</p></speech>
+         <minor-heading id="${prefix}.1.3">Fed Bill One; Second Reading</minor-heading>
+         <speech id="${prefix}.1.4" nospeaker="true"><p>Fed 1a.</p></speech>
+         <speech id="${prefix}.1.5" nospeaker="true"><p>Fed 1b.</p></speech>
+         <minor-heading id="${prefix}.1.6">Fed Bill Two; Third Reading</minor-heading>
+         <speech id="${prefix}.1.7" nospeaker="true"><p>Fed 2.</p></speech>
+         <major-heading id="${prefix}.2.0">STATEMENTS BY MEMBERS</major-heading>
+         <speech id="${prefix}.2.1" nospeaker="true"><p>Statement.</p></speech>`,
+      );
+      const orig = buildOrig(
+        dayDate,
+        `<debate><debateinfo><title>BILLS</title></debateinfo>
+           <subdebate.1><subdebateinfo><title>Chamber Bill</title></subdebateinfo>
+             <subdebate.2><subdebateinfo><title>Second Reading</title></subdebateinfo><speech/></subdebate.2>
+           </subdebate.1>
+         </debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo>
+           <subdebate.1><subdebateinfo><title>Fed Bill One</title></subdebateinfo>
+             <subdebate.2><subdebateinfo><title>Second Reading</title></subdebateinfo><speech/></subdebate.2>
+           </subdebate.1>
+         </debate>
+         <debate><debateinfo><title>NOTICES</title></debateinfo><debate.text/></debate>
+         <debate><debateinfo><title>BILLS</title></debateinfo>
+           <subdebate.1><subdebateinfo><title>Fed Bill One</title></subdebateinfo>
+             <subdebate.2><subdebateinfo><title>Second Reading</title></subdebateinfo><speech/></subdebate.2>
+           </subdebate.1>
+           <subdebate.1><subdebateinfo><title>Fed Bill Two</title></subdebateinfo>
+             <subdebate.2><subdebateinfo><title>Third Reading</title></subdebateinfo><speech/></subdebate.2>
+           </subdebate.1>
+         </debate>
+         <debate><debateinfo><title>STATEMENTS BY MEMBERS</title></debateinfo><speech/></debate>`,
+      );
+      const day = parseSitting({ house: 'representatives', date: dayDate }, scraped, orig);
+      expect(day.venue_known).toBe(true);
+      expect(day.headings.map(({ title, venue }) => [title, venue])).toEqual([
+        ['BILLS', 'chamber'],
+        ['Chamber Bill; Second Reading', 'chamber'],
+        ['Fed Bill One; Second Reading', 'federation_chamber'],
+        ['Fed Bill Two; Third Reading', 'federation_chamber'],
+        ['STATEMENTS BY MEMBERS', 'federation_chamber'],
+      ]);
+      expect(day.speeches.map(({ venue }) => venue)).toEqual([
+        'chamber',
+        'federation_chamber',
+        'federation_chamber',
+        'federation_chamber',
+        'federation_chamber',
+      ]);
+    });
+
+    it('tolerates a dropped chamber subdebate and matches nested subdebate.1..4 tuples, cognates and direct-speech breaks', () => {
+      const dayDate = '2021-06-16';
+      const prefix = `uk.org.publicwhip/debate/${dayDate}`;
+      const scraped = buildMergedScraped(
+        dayDate,
+        `<major-heading id="${prefix}.1.0">BILLS</major-heading>
+         <minor-heading id="${prefix}.1.1">Kept Chamber Bill</minor-heading>
+         <speech id="${prefix}.1.2" nospeaker="true"><p>Chamber kept.</p></speech>
+         <minor-heading id="${prefix}.1.3">Bill A; Cognate B; Stage; Clause; Item</minor-heading>
+         <speech id="${prefix}.1.4" nospeaker="true"><p>Deep nested fed speech.</p></speech>
+         <minor-heading id="${prefix}.1.5"> </minor-heading>
+         <speech id="${prefix}.1.6" nospeaker="true"><p>Direct fed speech between identical minors.</p></speech>
+         <minor-heading id="${prefix}.1.7">Bill A; Cognate B; Stage; Clause; Item</minor-heading>
+         <speech id="${prefix}.1.8" nospeaker="true"><p>Repeated nested fed speech.</p></speech>`,
+      );
+      const orig = buildOrig(
+        dayDate,
+        `<debate><debateinfo><title>BILLS</title></debateinfo>
+           <subdebate.1><subdebateinfo><title>Kept Chamber Bill</title></subdebateinfo><speech/></subdebate.1>
+           <subdebate.1><subdebateinfo><title>Dropped Chamber Bill</title></subdebateinfo><speech/></subdebate.1>
+         </debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo>
+           <subdebate.1><subdebateinfo><title>Bill A</title><cognate><cognateinfo><title>Cognate B</title></cognateinfo></cognate></subdebateinfo>
+             <subdebate.2><subdebateinfo><title>Stage</title></subdebateinfo>
+               <subdebate.3><subdebateinfo><title>Clause</title></subdebateinfo>
+                 <subdebate.4><subdebateinfo><title>Item</title></subdebateinfo><speech/></subdebate.4>
+               </subdebate.3>
+             </subdebate.2>
+           </subdebate.1>
+           <speech/>
+           <subdebate.1><subdebateinfo><title>Bill A</title><cognate><cognateinfo><title>Cognate B</title></cognateinfo></cognate></subdebateinfo>
+             <subdebate.2><subdebateinfo><title>Stage</title></subdebateinfo>
+               <subdebate.3><subdebateinfo><title>Clause</title></subdebateinfo>
+                 <subdebate.4><subdebateinfo><title>Item</title></subdebateinfo><speech/></subdebate.4>
+               </subdebate.3>
+             </subdebate.2>
+           </subdebate.1>
+         </debate>`,
+      );
+      const day = parseSitting({ house: 'representatives', date: dayDate }, scraped, orig);
+      expect(day.venue_known).toBe(true);
+      expect(day.headings.map(({ title, venue }) => [title, venue])).toEqual([
+        ['BILLS', 'chamber'],
+        ['Kept Chamber Bill', 'chamber'],
+        ['Bill A; Cognate B; Stage; Clause; Item', 'federation_chamber'],
+        ['Bill A; Cognate B; Stage; Clause; Item', 'federation_chamber'],
+      ]);
+      expect(day.speeches.map(({ venue }) => venue)).toEqual([
+        'chamber',
+        'federation_chamber',
+        'federation_chamber',
+        'federation_chamber',
+      ]);
+    });
+
+    it('accepts a chamber direct speech before Federation Chamber minor heading and legacy pre-2011 maincomm merges', () => {
+      const dayDate = '2010-10-18';
+      const prefix = `uk.org.publicwhip/debate/${dayDate}`;
+      const scraped = buildMergedScraped(
+        dayDate,
+        `<major-heading id="${prefix}.1.0">BILLS</major-heading>
+         <speech id="${prefix}.1.1" nospeaker="true"><p>Chamber direct procedural motion.</p></speech>
+         <minor-heading id="${prefix}.1.2">Supply Bill; Second Reading</minor-heading>
+         <speech id="${prefix}.1.3" nospeaker="true"><p>Main committee para.</p></speech>`,
+      );
+      const orig = buildOrig(
+        dayDate,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><motionnospeech/></debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo>
+           <subdebate.1><subdebateinfo><title>Supply Bill</title></subdebateinfo>
+             <subdebate.2><subdebateinfo><title>Second Reading</title></subdebateinfo><para/></subdebate.2>
+           </subdebate.1>
+         </debate>`,
+        'maincomm.xscript',
+      );
+      const day = parseSitting({ house: 'representatives', date: dayDate }, scraped, orig);
+      expect(day.venue_known).toBe(true);
+      expect(day.headings.map(({ title, venue }) => [title, venue])).toEqual([
+        ['BILLS', 'chamber'],
+        ['Supply Bill; Second Reading', 'federation_chamber'],
+      ]);
+      expect(day.speeches.map(({ venue }) => venue)).toEqual(['chamber', 'federation_chamber']);
+    });
+
+    it.each([
+      [
+        'second venue opens with a direct speech',
+        `<major-heading id="uk.org.publicwhip/debate/2021-06-17.1.0">BILLS</major-heading>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.1">Chamber Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.2" nospeaker="true"><p>Chamber.</p></speech>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.3" nospeaker="true"><p>Fed direct.</p></speech>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.4">Fed Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.5" nospeaker="true"><p>Fed sub.</p></speech>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Chamber Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><speech/><subdebate.1><subdebateinfo><title>Fed Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+      ],
+      [
+        'identical seam minor tuple',
+        `<major-heading id="uk.org.publicwhip/debate/2021-06-17.1.0">BILLS</major-heading>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.1">Shared Bill; Consideration in Detail</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.2" nospeaker="true"><p>Chamber.</p></speech>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.3" nospeaker="true"><p>Fed.</p></speech>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo>
+           <subdebate.1><subdebateinfo><title>Shared Bill</title></subdebateinfo>
+             <subdebate.2><subdebateinfo><title>Consideration in Detail</title></subdebateinfo><speech/></subdebate.2>
+           </subdebate.1>
+         </debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo>
+           <subdebate.1><subdebateinfo><title>Shared Bill</title></subdebateinfo>
+             <subdebate.2><subdebateinfo><title>Consideration in Detail</title></subdebateinfo><speech/></subdebate.2>
+           </subdebate.1>
+         </debate>`,
+      ],
+      [
+        'no chamber proceeding between merged major heading and boundary',
+        `<major-heading id="uk.org.publicwhip/debate/2021-06-17.1.0">BILLS</major-heading>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.1">Fed Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.2" nospeaker="true"><p>Fed.</p></speech>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Dropped Chamber Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Fed Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+      ],
+      [
+        'malformed subdebateinfo in second venue',
+        `<major-heading id="uk.org.publicwhip/debate/2021-06-17.1.0">BILLS</major-heading>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.1">Chamber Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.2" nospeaker="true"><p>Chamber.</p></speech>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.3">Fed Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.4" nospeaker="true"><p>Fed.</p></speech>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Chamber Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>  </title></subdebateinfo><speech/></subdebate.1></debate>`,
+      ],
+      [
+        'malformed subdebateinfo in chamber last emitting debate',
+        `<major-heading id="uk.org.publicwhip/debate/2021-06-17.1.0">BILLS</major-heading>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.1">Chamber Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.2" nospeaker="true"><p>Chamber.</p></speech>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.3">Fed Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.4" nospeaker="true"><p>Fed.</p></speech>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo/><speech/></subdebate.1></debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Fed Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+      ],
+      [
+        'malformed debateinfo on chamber last emitting debate',
+        `<major-heading id="uk.org.publicwhip/debate/2021-06-17.1.0">BILLS</major-heading>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.1">Chamber Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.2" nospeaker="true"><p>Chamber.</p></speech>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.3">Fed Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.4" nospeaker="true"><p>Fed.</p></speech>`,
+        `<debate><debateinfo><title>  </title></debateinfo><subdebate.1><subdebateinfo><title>Chamber Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Fed Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+      ],
+      [
+        'division after proposed boundary',
+        `<major-heading id="uk.org.publicwhip/debate/2021-06-17.1.0">BILLS</major-heading>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.1">Chamber Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.2" nospeaker="true"><p>Chamber.</p></speech>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.3">Fed Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.4" nospeaker="true"><p>Fed.</p></speech>
+         <division id="uk.org.publicwhip/debate/2021-06-17.1.5" divdate="2021-06-17" divnumber="1"><divisioncount ayes="70" noes="65"/></division>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Chamber Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Fed Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+      ],
+      [
+        'empty major heading breaks merged section scope',
+        `<major-heading id="uk.org.publicwhip/debate/2021-06-17.1.0">BILLS</major-heading>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.1">Chamber Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.2" nospeaker="true"><p>Chamber.</p></speech>
+         <major-heading id="uk.org.publicwhip/debate/2021-06-17.1.3"> </major-heading>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.4">Fed Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.5" nospeaker="true"><p>Fed.</p></speech>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Chamber Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Fed Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+      ],
+      [
+        'dropped second-venue subdebate breaks trailing minor match',
+        `<major-heading id="uk.org.publicwhip/debate/2021-06-17.1.0">BILLS</major-heading>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.1">Chamber Bill</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.2" nospeaker="true"><p>Chamber.</p></speech>
+         <minor-heading id="uk.org.publicwhip/debate/2021-06-17.1.3">Fed Bill Two</minor-heading>
+         <speech id="uk.org.publicwhip/debate/2021-06-17.1.4" nospeaker="true"><p>Fed 2.</p></speech>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo><subdebate.1><subdebateinfo><title>Chamber Bill</title></subdebateinfo><speech/></subdebate.1></debate>`,
+        `<debate><debateinfo><title>BILLS</title></debateinfo>
+           <subdebate.1><subdebateinfo><title>Dropped Fed Bill One</title></subdebateinfo><speech/></subdebate.1>
+           <subdebate.1><subdebateinfo><title>Fed Bill Two</title></subdebateinfo><speech/></subdebate.1>
+         </debate>`,
+      ],
+    ])('fails closed when %s', (_case, bodyXml, chamberXml, secondXml) => {
+      const dayDate = '2021-06-17';
+      const day = parseSitting(
+        { house: 'representatives', date: dayDate },
+        buildMergedScraped(dayDate, bodyXml),
+        buildOrig(dayDate, chamberXml, secondXml),
+      );
+      expect(day.venue_known).toBe(false);
+      expect(day.headings.every(({ venue }) => venue === null)).toBe(true);
+      expect(day.speeches.every(({ venue }) => venue === null)).toBe(true);
+      expect(day.divisions.every(({ venue }) => venue === 'chamber')).toBe(true);
+    });
+  });
 });
