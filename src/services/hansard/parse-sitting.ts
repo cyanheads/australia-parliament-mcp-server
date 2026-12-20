@@ -15,6 +15,9 @@ import {
 import { applyHouseVenue } from './venue.js';
 import { type Element, elements, sourceFormat, sourceLink, xmlRoot, xmlText } from './xml.js';
 
+/** Increment whenever parser, renderer, or House venue logic changes so existing mirrors re-parse. */
+export const PARSER_VERSION = 1;
+
 /** Accepts the qualified archive form or upstream's full namespace. */
 export function normalizePositionId(input: string): (SittingKey & { id: string }) | null {
   const [, namespace, date, position] =

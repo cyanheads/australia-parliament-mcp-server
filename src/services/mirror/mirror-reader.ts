@@ -12,6 +12,7 @@ import {
   SpeechSchema,
   type Venue,
 } from '../hansard/types.js';
+import { fold } from '../members/handbook.js';
 import {
   coversSeatTermWindow,
   type MemberSnapshot,
@@ -93,7 +94,6 @@ const baseRow = SittingDaySchema.pick({ house: true, date: true, url: true, proo
 const storedSpeech = SpeechSchema.omit({ text: true });
 const scalarCount = z.object({ total: z.number() });
 const selectDay = 's.house, s.date, s.url, s.proof';
-const fold = (value: string) => value.trim().toLowerCase();
 
 function where(filters: Filter[]) {
   return {
@@ -293,16 +293,66 @@ function coverageNotices(
   return notices;
 }
 
+type SearchPageTarget =
+  | { kind: 'speeches'; input: SearchSpeechesInput }
+  | { kind: 'divisions'; input: SearchDivisionsInput };
+
+function emptySearchNotice(target: SearchPageTarget): string | null {
+  const fragments: string[] = [];
+  if (target.kind === 'speeches' && target.input.query?.trim()) {
+    fragments.push('Try fewer or broader words; see auparl_list_reference topic search_syntax.');
+  }
+  if (target.input.from?.trim() || target.input.until?.trim()) {
+    fragments.push(
+      'Widen the date range; see auparl_list_reference topic coverage for indexed sittings.',
+    );
+  }
+  let droppable: string[];
+  if (target.kind === 'speeches') {
+    const { input } = target;
+    if (!input.talk_type?.trim()) {
+      fragments.push('Interjections are excluded unless talk_type is interjection.');
+    }
+    droppable = (
+      ['speaker', 'party', 'house', 'venue', 'heading', 'bill', 'talk_type'] as const
+    ).filter((key) => Boolean(input[key]?.trim()));
+  } else {
+    const { input } = target;
+    if (input.vote?.length) {
+      fragments.push('Drop vote or add another side (aye, no, paired).');
+    }
+    const textFilters = (['heading', 'bill'] as const).filter((key) => Boolean(input[key]?.trim()));
+    if (textFilters.length > 0) {
+      fragments.push(`Use fewer or broader words in ${textFilters.join(' or ')}.`);
+    }
+    droppable = (['house', 'member'] as const).filter((key) => Boolean(input[key]?.trim()));
+  }
+  if (droppable.length === 1) {
+    fragments.push(`Try dropping ${droppable[0]}.`);
+  } else if (droppable.length > 1) {
+    fragments.push(`Drop one filter at a time (${droppable.join(', ')}).`);
+  }
+  if (fragments.length === 0) return null;
+  return `No ${target.kind} matched these filters. ${fragments.join(' ')}`;
+}
+
 function finishPage<Row>(
-  input: SearchDivisionsInput,
+  target: SearchPageTarget,
   rows: Row[],
   total: number,
   notices: string[],
+  explained: boolean,
 ) {
-  if (total === 0 && input.bill && isBillId(input.bill)) {
-    notices.push(
-      'No proceedings matched that bill ID with these filters. Try words from the bill title.',
-    );
+  const { input } = target;
+  if (total === 0) {
+    if (input.bill && isBillId(input.bill)) {
+      notices.push(
+        'No proceedings matched that bill ID with these filters. Try words from the bill title.',
+      );
+    } else if (!explained) {
+      const notice = emptySearchNotice(target);
+      if (notice) notices.push(notice);
+    }
   }
   return {
     rows,
@@ -446,19 +496,24 @@ export async function searchSpeeches(
     const selection = memberSelection(member, members);
     if (!selection.termScope && selection.termIds.length === 0) {
       const { latestLoaded } = await reader.read(null, signal);
-      const notices = [...coverageNotices(input, latestLoaded), ...filterNotices];
+      const coverage = coverageNotices(input, latestLoaded);
+      const notices = [...coverage, ...filterNotices];
       const house = input.venue ? 'representatives' : input.house;
-      if (
-        selection.history &&
+      const missingLink =
+        selection.history !== undefined &&
         overlapsLoadedCoverage(selection.history, latestLoaded, {
           house,
           from: input.from,
           until: input.until,
-        })
-      ) {
-        notices.push(missingLinkSpeechesNotice);
-      }
-      return finishPage(input, [] as z.infer<typeof speechSearchRowSchema>[], 0, notices);
+        });
+      if (missingLink) notices.push(missingLinkSpeechesNotice);
+      return finishPage(
+        { kind: 'speeches', input },
+        [] as z.infer<typeof speechSearchRowSchema>[],
+        0,
+        notices,
+        coverage.length > 0 || filterNotices.length > 0 || missingLink,
+      );
     }
     if (selection.termScope) {
       termScopedSpeaker = true;
@@ -504,13 +559,14 @@ export async function searchSpeeches(
   if (input.venue) query.unknownVenue = unknownVenueQuery(input.from, input.until);
   if (input.party) query.parties = projectParties(members);
   const { rows, total, unknown, latestLoaded } = await reader.read(query, signal);
-  const notices = [...coverageNotices(input, latestLoaded), ...filterNotices];
+  const coverage = coverageNotices(input, latestLoaded);
+  const notices = [...coverage, ...filterNotices];
   if (unknown > 0)
     notices.push(
       `The venue filter omitted ${unknown} indexed House sitting days with an unknown venue split.`,
     );
   return finishPage(
-    input,
+    { kind: 'speeches', input },
     rows.map((raw) => {
       const row = speechRow.parse(raw);
       const speech = storedSpeech.parse(JSON.parse(row.document));
@@ -524,6 +580,7 @@ export async function searchSpeeches(
     }),
     total,
     notices,
+    coverage.length > 0 || filterNotices.length > 0,
   );
 }
 
@@ -549,18 +606,23 @@ export async function searchDivisions(
   if (input.vote && selection) {
     if (!selection.termScope && selection.termIds.length === 0) {
       const { latestLoaded } = await reader.read(null, signal);
-      const notices = [...coverageNotices(input, latestLoaded), ...filterNotices];
-      if (
-        selection.history &&
+      const coverage = coverageNotices(input, latestLoaded);
+      const notices = [...coverage, ...filterNotices];
+      const missingLink =
+        selection.history !== undefined &&
         overlapsLoadedCoverage(selection.history, latestLoaded, {
           house: input.house,
           from: input.from,
           until: input.until,
-        })
-      ) {
-        notices.push(missingLinkDivisionsNotice);
-      }
-      return finishPage(input, [] as z.infer<typeof divisionSearchRowSchema>[], 0, notices);
+        });
+      if (missingLink) notices.push(missingLinkDivisionsNotice);
+      return finishPage(
+        { kind: 'divisions', input },
+        [] as z.infer<typeof divisionSearchRowSchema>[],
+        0,
+        notices,
+        coverage.length > 0 || filterNotices.length > 0 || missingLink,
+      );
     }
     if (selection.termScope) filters.push(...termWindowFilters(selection.termScope.window));
     filters.push(voteFilter(selection, input.vote));
@@ -574,7 +636,8 @@ export async function searchDivisions(
     input,
   );
   const { rows, total, latestLoaded } = await reader.read(query, signal);
-  const notices = [...coverageNotices(input, latestLoaded), ...filterNotices];
+  const coverage = coverageNotices(input, latestLoaded);
+  const notices = [...coverage, ...filterNotices];
   let unknownService = false;
   const results = rows.map((raw) => {
     const row = divisionRow.parse(raw);
@@ -604,5 +667,11 @@ export async function searchDivisions(
     notices.push(
       'The available service history could not establish membership on some division dates.',
     );
-  return finishPage(input, results, total, notices);
+  return finishPage(
+    { kind: 'divisions', input },
+    results,
+    total,
+    notices,
+    coverage.length > 0 || filterNotices.length > 0,
+  );
 }

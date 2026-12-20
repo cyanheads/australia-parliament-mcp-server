@@ -988,4 +988,123 @@ describe('parseSitting', () => {
       expect(day.divisions.every(({ venue }) => venue === 'chamber')).toBe(true);
     });
   });
+
+  describe('characterization of inline emphasis boundaries and markup validation', () => {
+    it('preserves adjacent different styles, whitespace text-node boundaries, br breaks, and www tags', () => {
+      const dayDate = '2023-02-06';
+      const prefix = `uk.org.publicwhip/debate/${dayDate}`;
+      const xml = `<debates date="${dayDate}" proof="0" url="https://www.aph.gov.au/hansard/example">
+        <major-heading id="${prefix}.1.0">Statements</major-heading>
+        <speech id="${prefix}.1.1" nospeaker="true">
+          <p><i>italic</i><b>bold</b> and <i>first</i> <i>second</i> and <i>line1</i><br/><i>line2</i> and <www.aph.gov.au/>.</p>
+          <p><i> </i><i>  </i>plain</p>
+        </speech>
+      </debates>`;
+      const day = parseSitting({ house: 'representatives', date: dayDate }, xml);
+      const speech = day.speeches[0];
+      expect(speech?.markdown).toBe(
+        '*italic***bold** and *first* *second* and *line1*  \n*line2* and www.aph.gov.au.\n\nplain',
+      );
+      expect(speech?.text).toBe(
+        'italicbold and first second and line1\nline2 and www.aph.gov.au.\n\nplain',
+      );
+    });
+
+    it.each([
+      ['unexpected element in ul', '<ul><span/></ul>'],
+      ['unexpected element in dl', '<dl><span/></dl>'],
+      ['unsupported element in table', '<table><tr><td>x<bad/></td></tr></table>'],
+      [
+        'unsupported table inside emphasis',
+        '<p><i><table><tr><td>x<bad/></td></tr></table></i></p>',
+      ],
+    ])('still rejects %s as upstream_format', (_label, snippet) => {
+      const xml = sittingXml(date).replace('<ul/>', '').replace('<ul>', `${snippet}<ul>`);
+      expect(() => parseSitting(house, xml)).toThrow(
+        expect.objectContaining({
+          data: expect.objectContaining({ reason: 'upstream_format', retryable: false }),
+        }),
+      );
+    });
+  });
+
+  describe('adjacent inline emphasis coalescing (#60)', () => {
+    const renderBlock = (innerXml: string, dayDate = '2023-02-06') => {
+      const prefix = `uk.org.publicwhip/debate/${dayDate}`;
+      const xml = `<debates date="${dayDate}" proof="0" url="https://www.aph.gov.au/hansard/example">
+        <major-heading id="${prefix}.1.0">Statements</major-heading>
+        <speech id="${prefix}.1.1" nospeaker="true">${innerXml}</speech>
+      </debates>`;
+      return parseSitting({ house: 'representatives', date: dayDate }, xml).speeches[0];
+    };
+
+    it('coalesces real OpenAustralia split-emphasis shapes without colliding asterisks and preserves text verbatim', () => {
+      const s2023 = renderBlock(
+        `<p>e SPEAKER (): I present the Auditor-General's Audit report No. 10 of 2022-23 entitled Performance audit: <i>Expansion </i><i>of telehealth services: Department of Health and Aged Care</i> and report No. 11 of 2022-23 entitled Information report: <i>Australian gov</i><i>ernment: procurement contract reporting</i><i/><i>2022 update</i>.</p>`,
+      );
+      expect(s2023?.markdown).toBe(
+        "e SPEAKER (): I present the Auditor-General's Audit report No. 10 of 2022-23 entitled Performance audit: *Expansion of telehealth services: Department of Health and Aged Care* and report No. 11 of 2022-23 entitled Information report: *Australian government: procurement contract reporting2022 update*.",
+      );
+      expect(s2023?.text).toBe(
+        "e SPEAKER (): I present the Auditor-General's Audit report No. 10 of 2022-23 entitled Performance audit: Expansion of telehealth services: Department of Health and Aged Care and report No. 11 of 2022-23 entitled Information report: Australian government: procurement contract reporting2022 update.",
+      );
+
+      const s2022 = renderBlock(
+        `<p>No. 9 of 2022-23 entitled <i>Management of cyber security supply chain risks: Australian Federal Police</i><i>;</i><i>Australian Taxation Office</i><i>;</i><i>Department of Foreign Affairs and Trade</i>.</p>`,
+        '2022-12-15',
+      );
+      expect(s2022?.markdown).toBe(
+        'No. 9 of 2022-23 entitled *Management of cyber security supply chain risks: Australian Federal Police;Australian Taxation Office;Department of Foreign Affairs and Trade*.',
+      );
+      expect(s2022?.text).toBe(
+        'No. 9 of 2022-23 entitled Management of cyber security supply chain risks: Australian Federal Police;Australian Taxation Office;Department of Foreign Affairs and Trade.',
+      );
+
+      const splits = renderBlock(
+        `<p><i>Environ</i><i>ment</i> · <i>(</i><i>Time expired</i><i>)</i> · <i>The development of </i><i>tobacco control</i><i>:</i><i> Australia's role</i> · <i>A</i><i>F</i><i>ortunate </i><i>L</i><i>ife</i></p>`,
+      );
+      expect(splits?.markdown).toBe(
+        "*Environment* · *(Time expired)* · *The development of tobacco control: Australia's role* · *AFortunate Life*",
+      );
+      expect(splits?.text).toBe(
+        "Environment · (Time expired) · The development of tobacco control: Australia's role · AFortunate Life",
+      );
+    });
+
+    it('coalesces mixed equivalent tags, empty inline elements, whitespace-only same-style tags, and keeps outer whitespace outside markers', () => {
+      const mixed = renderBlock(
+        `<p><i>a</i><em>b</em><span class="italic">c</span><inline font-style="italic">d</inline> · <b>x</b><span/><strong>y</strong><inline font-weight="bold">z</inline> · <span class="italic" font-weight="bold">p</span><b/><b font-style="italic">q</b></p>` +
+          `<p><i>a</i><i> </i><i>b</i> · <i>  lead</i><i>trail  </i> · <i>x</i><span><i/></span><i>y</i> · <i> </i><em>  </em>end</p>`,
+      );
+      expect(mixed?.markdown).toBe(
+        '*abcd* · **xyz** · ***pq***\n\n*a b* ·   *leadtrail*   · *xy* ·    end',
+      );
+      expect(mixed?.text).toBe('abcd · xyz · pq\n\na b ·   leadtrail   · xy ·    end');
+    });
+
+    it('coalesces adjacent emphasis inside lists, definition lists, links, and nested mixed-style emphasis', () => {
+      const nested = renderBlock(
+        `<ul><li><i>Item </i><i>one</i></li></ul>` +
+          `<dl><dt><i>Term</i><i>Name</i></dt><dd><b>Def</b><strong>One</strong></dd></dl>` +
+          `<p><a href="${billUrl}"><i>Bill </i><i>Title</i></a> and <i>the <b>mo</b><b>tion</b></i></p>`,
+      );
+      expect(nested?.markdown).toBe(
+        `- *Item one*\n\n- *TermName*\n  **DefOne**\n\n[*Bill Title*](<${billUrl}>) and *the **motion***`,
+      );
+      expect(nested?.text).toBe('Item one\n\nTermName\nDefOne\n\nBill Title and the motion');
+    });
+
+    it('coalesces long runs of split and empty inline emphasis tags in linear time', () => {
+      const count = 2000;
+      const run = Array.from({ length: count }, (_, idx) =>
+        idx % 2 === 0 ? '<i>a</i><i/><span/>' : '<em>b</em>',
+      ).join('');
+      const speech = renderBlock(`<p>${run}</p>`);
+      const expected = Array.from({ length: count }, (_, idx) => (idx % 2 === 0 ? 'a' : 'b')).join(
+        '',
+      );
+      expect(speech?.markdown).toBe(`*${expected}*`);
+      expect(speech?.text).toBe(expected);
+    });
+  });
 });

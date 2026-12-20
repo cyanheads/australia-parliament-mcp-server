@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { getMembersService } from '@/services/members/members-service.js';
 import { initMirrorService } from '@/services/mirror/mirror-service.js';
+import { createSittingStore } from '@/services/mirror/sitting-store.js';
 import { originalXml, sittingXml } from '../hansard/fixtures.js';
 import {
   earlyHouse,
@@ -372,6 +373,157 @@ describe('Hansard mirror lifecycle', () => {
       expect(await mirror.lookup(key)).toMatchObject({ date: senateDay });
       expect(await mirror.status()).toMatchObject({ latest_loaded: { senate: senateDay } });
     } finally {
+      await archive.close();
+    }
+  });
+
+  it('re-parses stale parser_version rows without If-None-Match on refresh and init, then makes zero XML requests', async () => {
+    const archive = await setupArchive();
+    const store = createSittingStore(archive.path);
+    try {
+      const { mirror, requests, routes } = archive;
+      routes.set(`${originalHouse}${lateHouse}.xml`, () => new Response(originalXml(lateHouse)));
+      routes.set(
+        earlyFile,
+        () =>
+          new Response(
+            sittingXml(earlyHouse).replace(
+              '>First Bill</bill>',
+              '>\nAppropriation Bill (No\n. 3) 2006-2007\n</bill>',
+            ),
+            { headers: { etag: '"early"' } },
+          ),
+      );
+      await mirror.runSync({ mode: 'init' });
+
+      // Simulate an upgraded pre-v5 mirror: parser_version = NULL and dirty pre-#44 bill title in document.
+      const db = await store.raw();
+      const storedEarly = db
+        .prepare<{ document: string; parser_version: number | null }>(
+          'SELECT document, parser_version FROM sittings WHERE id = ?',
+        )
+        .get(`representatives/${earlyHouse}`);
+      if (!storedEarly) throw new Error('Missing stored early sitting');
+      expect(storedEarly.parser_version).toBe(1);
+      const dirtyDoc = storedEarly.document.replace(
+        'Appropriation Bill (No. 3) 2006-2007',
+        'Appropriation Bill (No\\n. 3) 2006-2007',
+      );
+      db.prepare('UPDATE sittings SET document = ?, parser_version = NULL WHERE id = ?').run(
+        dirtyDoc,
+        `representatives/${earlyHouse}`,
+      );
+      db.prepare('UPDATE sittings SET parser_version = NULL WHERE id = ?').run(
+        `senate/${senateDay}`,
+      );
+
+      requests.length = 0;
+      await mirror.runSync({ mode: 'refresh' });
+
+      // Stale rows omit If-None-Match and House days re-evaluate origxml even when venue_known = 1.
+      expect(requests.filter(({ url }) => url.endsWith('.xml'))).toEqual([
+        { url: earlyFile, etag: null, modifiedSince: null },
+        { url: `${originalHouse}${earlyHouse}.xml`, etag: null, modifiedSince: null },
+        { url: senateFile, etag: null, modifiedSince: null },
+      ]);
+      const refreshedEarly = await mirror.lookup(earlyKey);
+      expect(refreshedEarly?.bills[0]?.title).toBe('Appropriation Bill (No. 3) 2006-2007');
+      expect(refreshedEarly?.venue_known).toBe(true);
+      expect(db.prepare('SELECT id, parser_version FROM sittings ORDER BY id').all()).toEqual([
+        { id: `representatives/${earlyHouse}`, parser_version: 1 },
+        { id: `representatives/${lateHouse}`, parser_version: 1 },
+        { id: `senate/${senateDay}`, parser_version: 1 },
+      ]);
+
+      // Follow-up refresh makes zero .xml requests once every row reaches PARSER_VERSION.
+      requests.length = 0;
+      await mirror.runSync({ mode: 'refresh' });
+      expect(requests.filter(({ url }) => url.endsWith('.xml'))).toEqual([]);
+
+      // Mode init also re-parses stale rows (parser_version = 0).
+      db.prepare('UPDATE sittings SET parser_version = 0 WHERE id = ?').run(`senate/${senateDay}`);
+      requests.length = 0;
+      await mirror.runSync({ mode: 'init' });
+      expect(requests.filter(({ url }) => url.endsWith('.xml'))).toEqual([
+        { url: senateFile, etag: null, modifiedSince: null },
+      ]);
+      expect(
+        db.prepare('SELECT parser_version FROM sittings WHERE id = ?').get(`senate/${senateDay}`),
+      ).toEqual({ parser_version: 1 });
+    } finally {
+      await store.close();
+      await archive.close();
+    }
+  });
+
+  it('preserves stale parser_version on scrapedxml/transient origxml failures and demotes venue_known on stale unresolved origxml', async () => {
+    const archive = await setupArchive();
+    const store = createSittingStore(archive.path);
+    try {
+      const { mirror, requests, routes } = archive;
+      routes.set(`${originalHouse}${lateHouse}.xml`, () => new Response(originalXml(lateHouse)));
+      await mirror.runSync({ mode: 'init' });
+
+      const db = await store.raw();
+      const earlyId = `representatives/${earlyHouse}`;
+      const rowState = db.prepare(
+        'SELECT venue_known, failure, parser_version FROM sittings WHERE id = ?',
+      );
+
+      // 1) Failed scrapedxml preserves prior.document and stale parser_version for retry.
+      db.prepare('UPDATE sittings SET parser_version = NULL WHERE id = ?').run(earlyId);
+      const originalEarly = routes.get(earlyFile);
+      if (!originalEarly) throw new Error('Missing early fixture');
+      routes.set(earlyFile, () => new Response(null, { status: 404 }));
+      await mirror.runSync({ mode: 'refresh' });
+      expect(rowState.get(earlyId)).toEqual({
+        venue_known: 1,
+        failure: 'parsed_upstream_unavailable',
+        parser_version: null,
+      });
+      expect((await mirror.lookup(earlyKey))?.speeches[2]?.venue).toBe('federation_chamber');
+
+      // 2) Transient origxml failure when matchesParsedSitting retains prior.document preserves venue_known=1 and stale parser_version.
+      routes.set(earlyFile, originalEarly);
+      routes.set(`${originalHouse}${earlyHouse}.xml`, () => new Response(null, { status: 404 }));
+      requests.length = 0;
+      await mirror.runSync({ mode: 'refresh' });
+      expect(requests.filter(({ url }) => url === earlyFile)).toEqual([
+        { url: earlyFile, etag: null, modifiedSince: null },
+      ]);
+      expect(rowState.get(earlyId)).toEqual({
+        venue_known: 1,
+        failure: 'original_upstream_unavailable',
+        parser_version: null,
+      });
+      expect((await mirror.lookup(earlyKey))?.speeches[2]?.venue).toBe('federation_chamber');
+
+      // 3) Unresolved origxml on a stale-parser House day demotes venue_known 1 -> 0 and stamps parser_version = 1.
+      routes.set(
+        `${originalHouse}${earlyHouse}.xml`,
+        () => new Response(originalXml(earlyHouse).replace('statements', 'Unrelated business')),
+      );
+      await mirror.runSync({ mode: 'refresh' });
+      expect(rowState.get(earlyId)).toEqual({
+        venue_known: 0,
+        failure: 'original_unresolved_venue',
+        parser_version: 1,
+      });
+      expect(await mirror.lookup(earlyKey)).toMatchObject({ venue_known: false });
+
+      // 4) Once origxml resolves again, venue_known returns to 1 and follow-up refresh makes zero .xml requests.
+      routes.set(`${originalHouse}${earlyHouse}.xml`, () => new Response(originalXml(earlyHouse)));
+      await mirror.runSync({ mode: 'refresh' });
+      expect(rowState.get(earlyId)).toEqual({
+        venue_known: 1,
+        failure: null,
+        parser_version: 1,
+      });
+      requests.length = 0;
+      await mirror.runSync({ mode: 'refresh' });
+      expect(requests.filter(({ url }) => url.endsWith('.xml'))).toEqual([]);
+    } finally {
+      await store.close();
       await archive.close();
     }
   });

@@ -865,16 +865,32 @@ describe('parliament mirror tool contracts', () => {
       expect(validZeroHeading.structuredContent).toMatchObject({
         total: 0,
         rows: [],
-        notices: [],
+        notices: [
+          expect.stringMatching(
+            tool === searchSpeechesTool
+              ? /^No speeches matched these filters\..*heading\./u
+              : /^No divisions matched these filters\. Use fewer or broader words in heading\.$/u,
+          ),
+        ],
       });
+      expect(contentText(validZeroHeading)).not.toContain('unsupported syntax');
+      expect(contentText(validZeroHeading)).not.toContain('UnrelatedHeadingWord');
 
       const validZeroBill = await runToolContract(tool, { bill: 'UnrelatedBillWord' });
       roundTrip(validZeroBill);
       expect(validZeroBill.structuredContent).toMatchObject({
         total: 0,
         rows: [],
-        notices: [],
+        notices: [
+          expect.stringMatching(
+            tool === searchSpeechesTool
+              ? /^No speeches matched these filters\..*bill\./u
+              : /^No divisions matched these filters\. Use fewer or broader words in bill\.$/u,
+          ),
+        ],
       });
+      expect(contentText(validZeroBill)).not.toContain('unsupported syntax');
+      expect(contentText(validZeroBill)).not.toContain('UnrelatedBillWord');
 
       const validBillId = await runToolContract(tool, { bill: 'r999999' });
       roundTrip(validBillId);
@@ -1170,8 +1186,9 @@ describe('parliament mirror tool contracts', () => {
     expect(speechOutsideDates.structuredContent).toMatchObject({
       rows: [],
       total: 0,
-      notices: [],
+      notices: [expect.stringMatching(/^No speeches matched these filters\./u)],
     });
+    expect(contentText(speechOutsideDates)).not.toContain('seat_terms');
     const speechWrongHouse = await runToolContract(searchSpeechesTool, {
       speaker: 'U1',
       house: 'representatives',
@@ -1180,12 +1197,18 @@ describe('parliament mirror tool contracts', () => {
     expect(speechWrongHouse.structuredContent).toMatchObject({
       rows: [],
       total: 0,
-      notices: [],
+      notices: [expect.stringMatching(/^No speeches matched these filters\./u)],
     });
+    expect(contentText(speechWrongHouse)).not.toContain('seat_terms');
     for (const speaker of ['U2', 'H1']) {
       const res = await runToolContract(searchSpeechesTool, { speaker });
       roundTrip(res);
-      expect(res.structuredContent, speaker).toMatchObject({ rows: [], total: 0, notices: [] });
+      expect(res.structuredContent, speaker).toMatchObject({
+        rows: [],
+        total: 0,
+        notices: [expect.stringMatching(/^No speeches matched these filters\./u)],
+      });
+      expect(contentText(res)).not.toContain('seat_terms');
     }
 
     // searchDivisions with vote: overlapping unlinked member emits missing-link notice; without vote keeps member_vote: null + unknown-membership notice.
@@ -1205,7 +1228,12 @@ describe('parliament mirror tool contracts', () => {
       vote: ['aye', 'no'],
     });
     roundTrip(divVoteFuture);
-    expect(divVoteFuture.structuredContent).toMatchObject({ rows: [], total: 0, notices: [] });
+    expect(divVoteFuture.structuredContent).toMatchObject({
+      rows: [],
+      total: 0,
+      notices: [expect.stringMatching(/^No divisions matched these filters\./u)],
+    });
+    expect(contentText(divVoteFuture)).not.toContain('seat_terms');
 
     const divPlainUnlinked = await runToolContract(searchDivisionsTool, {
       member: 'U1',
@@ -1363,5 +1391,145 @@ describe('parliament mirror tool contracts', () => {
     for (const tool of [searchSpeechesTool, searchDivisionsTool] as const) {
       assertError(await runToolContract(tool, {}), JsonRpcErrorCode.ServiceUnavailable, reason);
     }
+  });
+
+  it('emits actionable empty-result notices in table order without echoing values and suppresses only on specific-cause notices (#63)', async () => {
+    await archive.mirror.runSync({ mode: 'init' });
+
+    // Speeches: all fragments active in exact table order, never echoing filter values.
+    const speechAll = await runToolContract(searchSpeechesTool, {
+      query: 'UnmatchedQueryToken',
+      from: earlyHouse,
+      until: lateHouse,
+      speaker: 'A1',
+      party: 'Liberal',
+      house: 'representatives',
+      venue: 'chamber',
+      heading: 'UnmatchedHeadingToken',
+      bill: 'UnmatchedBillToken',
+    });
+    roundTrip(speechAll);
+    expect(speechAll.structuredContent).toMatchObject({
+      total: 0,
+      rows: [],
+      next_offset: null,
+      notices: [
+        'The venue filter omitted 1 indexed House sitting days with an unknown venue split.',
+        'No speeches matched these filters. Try fewer or broader words; see auparl_list_reference topic search_syntax. Widen the date range; see auparl_list_reference topic coverage for indexed sittings. Interjections are excluded unless talk_type is interjection. Drop one filter at a time (speaker, party, house, venue, heading, bill).',
+      ],
+    });
+    for (const echoed of ['UnmatchedQueryToken', 'UnmatchedHeadingToken', 'UnmatchedBillToken']) {
+      expect(contentText(speechAll)).not.toContain(echoed);
+    }
+
+    // Speeches with talk_type set: omits interjection-exclusion fragment and names talk_type.
+    const speechTalkType = await runToolContract(searchSpeechesTool, {
+      talk_type: 'interjection',
+    });
+    roundTrip(speechTalkType);
+    expect(speechTalkType.structuredContent).toMatchObject({
+      total: 0,
+      rows: [],
+      notices: ['No speeches matched these filters. Try dropping talk_type.'],
+    });
+    expect(contentText(speechTalkType)).not.toContain('Interjections are excluded');
+
+    // Venue with unknown > 0 on total === 0 emits BOTH unknown-venue caveat and empty-result notice naming venue.
+    const venueZero = await runToolContract(searchSpeechesTool, {
+      venue: 'federation_chamber',
+      query: 'AbsentVenueTerm',
+    });
+    roundTrip(venueZero);
+    expect(venueZero.structuredContent).toMatchObject({
+      total: 0,
+      rows: [],
+      notices: [
+        'The venue filter omitted 1 indexed House sitting days with an unknown venue split.',
+        'No speeches matched these filters. Try fewer or broader words; see auparl_list_reference topic search_syntax. Interjections are excluded unless talk_type is interjection. Try dropping venue.',
+      ],
+    });
+
+    // Divisions: all fragments active in exact table order, never echoing filter values.
+    const divAll = await runToolContract(searchDivisionsTool, {
+      from: earlyHouse,
+      until: lateHouse,
+      vote: ['no'],
+      heading: 'UnmatchedDivHeading',
+      bill: 'UnmatchedDivBill',
+      house: 'representatives',
+      member: 'A1',
+    });
+    roundTrip(divAll);
+    expect(divAll.structuredContent).toMatchObject({
+      total: 0,
+      rows: [],
+      next_offset: null,
+      notices: [
+        'No divisions matched these filters. Widen the date range; see auparl_list_reference topic coverage for indexed sittings. Drop vote or add another side (aye, no, paired). Use fewer or broader words in heading or bill. Drop one filter at a time (house, member).',
+      ],
+    });
+    for (const echoed of ['UnmatchedDivHeading', 'UnmatchedDivBill']) {
+      expect(contentText(divAll)).not.toContain(echoed);
+    }
+
+    // offset >= total with total > 0 emits only pageNotices (no empty-result notice).
+    const pastOffset = await runToolContract(searchDivisionsTool, {
+      house: 'representatives',
+      offset: 50,
+    });
+    roundTrip(pastOffset);
+    expect(pastOffset.structuredContent).toMatchObject({
+      total: 3,
+      rows: [],
+      notices: ['Offset 50 is past the last record. The filtered total is 3.'],
+    });
+
+    // Empty mirror: divisions({}) has 0 active fragments (no notice); speeches({}) emits interjection notice.
+    const members = await getMembersService().snapshot(AbortSignal.timeout(5_000));
+    const emptyReader = {
+      async read() {
+        return {
+          state: 'ready' as const,
+          rows: [],
+          total: 0,
+          unknown: 0,
+          latestLoaded: { representatives: lateHouse, senate: senateDay },
+        };
+      },
+      async close() {},
+    };
+    const emptyDivs = await searchDivisions(emptyReader, { limit: 25, offset: 0 }, members);
+    expect(emptyDivs).toMatchObject({ total: 0, rows: [], notices: [] });
+    const emptySpeeches = await searchSpeeches(emptyReader, { limit: 25, offset: 0 }, members);
+    expect(emptySpeeches).toMatchObject({
+      total: 0,
+      rows: [],
+      notices: [
+        'No speeches matched these filters. Interjections are excluded unless talk_type is interjection.',
+      ],
+    });
+  });
+
+  it('folds projected party names with handbook fold() so mirror party filtering matches partyFilter() (#61)', async () => {
+    archive.routes.set(`${handbookUrl}parties`, () =>
+      Response.json({
+        value: [
+          { pID: 4, Name: 'Café Liberal Party', Abbrev: 'LIB' },
+          { pID: 5, Name: 'Independent', Abbrev: 'IND' },
+          { pID: 60, Name: 'National Party of Australia', Abbrev: 'NP' },
+        ],
+      }),
+    );
+    await archive.mirror.runSync({ mode: 'init' });
+    const res = await runToolContract(searchSpeechesTool, {
+      party: 'Cafe Liberal Party',
+      speaker: 'A1',
+      until: '2023-12-31',
+    });
+    roundTrip(res);
+    expect(res.structuredContent).toMatchObject({
+      total: 1,
+      rows: [{ id: `representatives/${earlyHouse}.1.1`, party: 'Café Liberal Party' }],
+    });
   });
 });

@@ -3,7 +3,7 @@ import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import type { MirrorStore, SyncContext, SyncPage } from '@cyanheads/mcp-ts-core/mirror';
 import { z } from 'zod';
 import { fetchSittingFile, listSittings } from '../hansard/hansard-service.js';
-import { parseSitting } from '../hansard/parse-sitting.js';
+import { PARSER_VERSION, parseSitting } from '../hansard/parse-sitting.js';
 import {
   COVERAGE_START,
   type SittingDay,
@@ -25,6 +25,7 @@ const storedSittingSchema = z.object({
   original_modified: z.string().nullable(),
   venue_known: z.number().nullable(),
   failure: z.string().nullable(),
+  parser_version: z.number().int().nullable(),
 });
 
 const cursorSchema = z.discriminatedUnion('phase', [
@@ -63,6 +64,7 @@ function emptyRecord(id: string): StoredSitting {
     original_modified: null,
     venue_known: null,
     failure: null,
+    parser_version: null,
   };
 }
 
@@ -73,15 +75,17 @@ async function refreshSitting(
   originalListingFailure: OriginalFailure | undefined,
 ): Promise<StoredSitting> {
   const { key, modified, original } = candidate;
+  const parserStale = (prior.parser_version ?? 0) < PARSER_VERSION;
   let day: SittingDay | undefined;
   const updated = { ...prior };
   if (
     prior.document === null ||
     prior.parsed_modified !== modified ||
-    prior.failure?.startsWith('parsed_')
+    prior.failure?.startsWith('parsed_') ||
+    parserStale
   ) {
     try {
-      const etag = prior.parsed_etag;
+      const etag = parserStale ? null : prior.parsed_etag;
       const result = await fetchSittingFile(
         key,
         signal,
@@ -142,8 +146,17 @@ async function refreshSitting(
     } catch (error) {
       updated.failure = `original_${failedRead(error, signal)}`;
     }
-    // A new HTTP response can carry the same parsed proceedings under a new listing marker.
-    if (updated.failure && day && prior.venue_known === 1 && prior.document !== null) {
+    /**
+     * A new HTTP response can carry the same parsed proceedings under a new listing marker.
+     * On a stale-parser House day, let original_unresolved_venue demote a stale venue_known = 1.
+     */
+    if (
+      updated.failure &&
+      day &&
+      prior.venue_known === 1 &&
+      prior.document !== null &&
+      (!parserStale || updated.failure !== 'original_unresolved_venue')
+    ) {
       const previous = SittingDaySchema.parse(JSON.parse(prior.document));
       if (matchesParsedSitting(day, previous)) day = undefined;
     }
@@ -154,6 +167,7 @@ async function refreshSitting(
     updated.url = day.url;
     updated.proof = day.proof === null ? null : Number(day.proof);
     updated.venue_known = Number(day.venue_known);
+    updated.parser_version = PARSER_VERSION;
   }
   return updated;
 }
@@ -192,7 +206,7 @@ export async function* syncSittings(
   const db = await store.raw();
   const metadata = db
     .prepare(
-      'SELECT id, parsed_modified, original_modified, venue_known, failure, url IS NOT NULL AS loaded FROM sittings',
+      'SELECT id, parsed_modified, original_modified, venue_known, failure, parser_version, url IS NOT NULL AS loaded FROM sittings',
     )
     .all();
   const rows = z
@@ -215,6 +229,7 @@ export async function* syncSittings(
       !row?.loaded ||
       row.failure !== null ||
       row.parsed_modified !== modified ||
+      (row.parser_version ?? 0) < PARSER_VERSION ||
       (key.house === 'representatives' &&
         (row.venue_known !== 1 ||
           row.original_modified !== original ||

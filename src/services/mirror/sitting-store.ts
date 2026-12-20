@@ -77,7 +77,7 @@ export function createSittingStore(path: string) {
     path,
     table: 'sittings',
     primaryKey: 'id',
-    version: 4,
+    version: 5,
     columns: {
       id: 'TEXT',
       house: 'TEXT NOT NULL',
@@ -91,6 +91,7 @@ export function createSittingStore(path: string) {
       venue_known: 'INTEGER',
       failure: 'TEXT',
       document: 'TEXT',
+      parser_version: 'INTEGER',
     },
     indexes: [{ columns: ['house', 'date'] }],
     migrations: [
@@ -203,6 +204,17 @@ export function createSittingStore(path: string) {
             INSERT INTO divisions_heading_fts(divisions_heading_fts) VALUES ('rebuild');
             INSERT INTO bills_title_fts(bills_title_fts) VALUES ('rebuild');
           `);
+        },
+      },
+      {
+        version: 5,
+        up(db) {
+          const hasColumn = db
+            .prepare("SELECT 1 FROM pragma_table_info('sittings') WHERE name = 'parser_version'")
+            .get();
+          if (!hasColumn) {
+            db.exec('ALTER TABLE sittings ADD COLUMN parser_version INTEGER;');
+          }
         },
       },
     ],

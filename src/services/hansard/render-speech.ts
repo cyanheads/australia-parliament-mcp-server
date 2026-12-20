@@ -4,19 +4,93 @@ import { type Element, elements, type Node, sourceFormat, sourceLink } from './x
 
 type Rendered = { markdown: string; text: string };
 type SpeechText = Rendered & { spans: TextSpan[]; final_paragraph: string | null };
+type EmphasisOpener = '*' | '**' | '***';
+
+const inlineTags = new Set(['b', 'strong', 'i', 'em', 'span', 'inline']);
+
 const escapeMarkdown = (text: string): string =>
   text
     .replace(/[\\`*_[\]<>#&|~]/gu, '\\$&')
     .replace(/^([ \t]*)([-+=])(?=\s)/gmu, '$1\\$2')
     .replace(/^([ \t]*\d+)([.)])(?=\s)/gmu, '$1\\$2');
 
-function renderNodes(nodes: Node[]): Rendered {
-  const parts = nodes.map((node) =>
-    typeof node === 'string' ? { text: node, markdown: escapeMarkdown(node) } : renderElement(node),
+function emphasisOpener(node: Element): EmphasisOpener | null {
+  const { tag, attributes } = node;
+  if (!inlineTags.has(tag)) return null;
+  const classes = attributes.class?.split(/\s+/) ?? [];
+  const italic =
+    tag === 'i' ||
+    tag === 'em' ||
+    classes.some((name) => /(?:^|[-_])italic(?:$|[-_])/i.test(name)) ||
+    attributes['font-style'] === 'italic';
+  const bold = tag === 'b' || tag === 'strong' || attributes['font-weight'] === 'bold';
+  if (!italic && !bold) return null;
+  return italic && bold ? '***' : bold ? '**' : '*';
+}
+
+function wrapEmphasis(opener: EmphasisOpener, markdown: string): string {
+  const trimmedStart = markdown.trimStart();
+  if (!trimmedStart) return markdown;
+  const beforeLen = markdown.length - trimmedStart.length;
+  const value = trimmedStart.trimEnd();
+  const afterStart = beforeLen + value.length;
+  return `${markdown.slice(0, beforeLen)}${opener}${value}${opener}${markdown.slice(afterStart)}`;
+}
+
+/** True only for empty inline tags that render no text and bypass no structural validation. */
+function isEmptyInline(node: Node): boolean {
+  if (typeof node === 'string') return false;
+  if (!inlineTags.has(node.tag)) return false;
+  return node.children.every((child) =>
+    typeof child === 'string' ? child.length === 0 : isEmptyInline(child),
   );
+}
+
+function renderNodes(nodes: Node[]): Rendered {
+  const markdownParts: string[] = [];
+  const textParts: string[] = [];
+  let index = 0;
+  while (index < nodes.length) {
+    const node = nodes[index];
+    if (node === undefined) break;
+    if (typeof node === 'string') {
+      markdownParts.push(escapeMarkdown(node));
+      textParts.push(node);
+      index++;
+      continue;
+    }
+    const opener = emphasisOpener(node);
+    if (!opener) {
+      const rendered = renderElement(node);
+      markdownParts.push(rendered.markdown);
+      textParts.push(rendered.text);
+      index++;
+      continue;
+    }
+    const runMarkdown: string[] = [];
+    const runText: string[] = [];
+    while (index < nodes.length) {
+      const current = nodes[index];
+      if (current === undefined || typeof current === 'string') break;
+      if (emphasisOpener(current) === opener) {
+        const inner = renderNodes(current.children);
+        runMarkdown.push(inner.markdown);
+        runText.push(inner.text);
+        index++;
+        continue;
+      }
+      if (isEmptyInline(current)) {
+        index++;
+        continue;
+      }
+      break;
+    }
+    textParts.push(runText.join(''));
+    markdownParts.push(wrapEmphasis(opener, runMarkdown.join('')));
+  }
   return {
-    markdown: parts.map((part) => part.markdown).join(''),
-    text: parts.map((part) => part.text).join(''),
+    markdown: markdownParts.join(''),
+    text: textParts.join(''),
   };
 }
 
@@ -175,19 +249,9 @@ function renderElement(node: Element): Rendered {
   }
   if (tag === 'sup' || tag === 'sub')
     return { text, markdown: `<${tag}>${htmlText(text)}</${tag}>` };
-  if (!['b', 'strong', 'i', 'em', 'span', 'inline'].includes(tag)) return { markdown, text };
-
-  const classes = attributes.class?.split(/\s+/) ?? [];
-  const italic =
-    tag === 'i' ||
-    tag === 'em' ||
-    classes.some((name) => /(?:^|[-_])italic(?:$|[-_])/i.test(name)) ||
-    attributes['font-style'] === 'italic';
-  const bold = tag === 'b' || tag === 'strong' || attributes['font-weight'] === 'bold';
-  if (!italic && !bold) return { markdown, text };
-  const opener = italic && bold ? '***' : bold ? '**' : '*';
-  const [, before, value, after] = /^(\s*)([\s\S]*?)(\s*)$/u.exec(markdown) ?? [];
-  return { text, markdown: `${before}${opener}${value}${opener}${after}` };
+  const opener = emphasisOpener(node);
+  if (!opener) return { markdown, text };
+  return { text, markdown: wrapEmphasis(opener, markdown) };
 }
 
 /** Renders source prose and records block boundaries for formatted excerpts. */

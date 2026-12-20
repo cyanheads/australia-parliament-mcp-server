@@ -41,7 +41,7 @@ it('upgrades an existing v1 mirror and browses speeches one sitting at a time', 
     `);
     await store.close();
     const db = await reopened.raw();
-    expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 4 });
+    expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 5 });
     const plan = db
       .prepare(`
       EXPLAIN QUERY PLAN SELECT s.house, s.date, p.document
@@ -311,7 +311,7 @@ it('upgrades a v3 mirror to v4, rebuilds heading and bill FTS5 indexes, maintain
       conn.prepare(`SELECT rowid FROM ${table} WHERE ${table} MATCH ?`).all(term);
 
     const db = await upgraded.raw();
-    expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 4 });
+    expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 5 });
     expect(ftsRows(db, 'speeches_heading_fts', '"port"')).toHaveLength(1);
     expect(ftsRows(db, 'divisions_heading_fts', '"port"')).toHaveLength(1);
     expect(ftsRows(db, 'bills_title_fts', '"port"')).toHaveLength(2);
@@ -551,6 +551,70 @@ it('reports per-index FTS5 drift with rebuild guidance, skips partial literal in
     }
   } finally {
     await mirror?.close();
+    await seed.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('upgrades a v4 mirror to v5 by adding nullable parser_version and succeeds on a fresh v5 mirror', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'auparl-v5-migration-'));
+  const path = join(directory, 'hansard.sqlite');
+  const freshPath = join(directory, 'fresh.sqlite');
+  const seed = createSittingStore(path);
+  const upgraded = createSittingStore(path);
+  const fresh = createSittingStore(freshPath);
+  let mirror: ReturnType<typeof initMirrorService> | undefined;
+  try {
+    const pre = await seed.raw();
+    const cols = pre
+      .prepare<{ name: string }>("SELECT name FROM pragma_table_info('sittings') ORDER BY cid")
+      .all();
+    if (cols.some(({ name }) => name === 'parser_version')) {
+      pre.exec('ALTER TABLE sittings DROP COLUMN parser_version;');
+    }
+    pre.exec('UPDATE schema_version SET version = 4;');
+    pre
+      .prepare(
+        `INSERT INTO sittings (id, house, date, url, proof, venue_known, document)
+         VALUES ('representatives/2025-08-01', 'representatives', '2025-08-01', 'https://www.aph.gov.au/hansard/example', 0, 1, NULL)`,
+      )
+      .run();
+    await seed.close();
+
+    const db = await upgraded.raw();
+    expect(db.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 5 });
+    const upgradedCols = db
+      .prepare<{ name: string; type: string }>(
+        "SELECT name, type FROM pragma_table_info('sittings') ORDER BY cid",
+      )
+      .all();
+    expect(upgradedCols.at(-1)).toEqual({ name: 'parser_version', type: 'INTEGER' });
+    expect(
+      db
+        .prepare("SELECT parser_version FROM sittings WHERE id = 'representatives/2025-08-01'")
+        .get(),
+    ).toEqual({ parser_version: null });
+    await upgraded.close();
+
+    // Fresh v5 mirror must not fail with duplicate column name.
+    const freshDb = await fresh.raw();
+    expect(freshDb.prepare('SELECT version FROM schema_version').get()).toEqual({ version: 5 });
+    const freshCols = freshDb
+      .prepare<{ name: string; type: string }>(
+        "SELECT name, type FROM pragma_table_info('sittings') ORDER BY cid",
+      )
+      .all();
+    expect(freshCols.at(-1)).toEqual({ name: 'parser_version', type: 'INTEGER' });
+    await fresh.close();
+
+    mirror = initMirrorService(path);
+    const verified = await mirror.verify();
+    expect(verified.integrity.ok).toBe(true);
+    expect(verified.fts).toBe(true);
+  } finally {
+    await mirror?.close();
+    await fresh.close();
+    await upgraded.close();
     await seed.close();
     await rm(directory, { recursive: true, force: true });
   }
