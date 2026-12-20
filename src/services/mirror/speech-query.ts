@@ -1,11 +1,11 @@
 /** Compile the supported Hansard search grammar and recover verbatim excerpts. */
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { Speech } from '../hansard/types.js';
+import { normalizePunctuation } from '../members/handbook.js';
 
-const wordPattern = /^[\p{L}\p{N}\p{M}]+(?:['’‐-][\p{L}\p{N}\p{M}]+)*\*?$/u;
+const wordPattern = /^[\p{L}\p{N}\p{M}]+(?:['-][\p{L}\p{N}\p{M}]+)*\*?$/u;
 const prefixStemPattern = /^[\p{L}\p{N}\p{M}]+$/u;
 const alphaNumericPattern = /[\p{L}\p{N}]/u;
-const whitespacePattern = /\s/u;
 
 function invalidQuery(
   message = 'Use words, quoted phrases, uppercase AND, binary NOT, uppercase OR between clauses, or a trailing word wildcard.',
@@ -68,17 +68,16 @@ type Token =
   | { kind: 'word'; expression: string };
 
 function tokenize(query: string): Token[] {
-  const input = query.trim();
+  const input = normalizePunctuation(query).trim();
   const tokens: Token[] = [];
   let pos = 0;
   while (pos < input.length) {
-    while (pos < input.length && whitespacePattern.test(input.charAt(pos))) pos++;
+    while (pos < input.length && input[pos] === ' ') pos++;
     if (pos >= input.length) break;
     if (input[pos] === '"') {
       const close = input.indexOf('"', pos + 1);
       if (close === -1) invalidQuery();
-      if (close + 1 < input.length && !whitespacePattern.test(input.charAt(close + 1)))
-        invalidQuery();
+      if (close + 1 < input.length && input[close + 1] !== ' ') invalidQuery();
       const text = input.slice(pos + 1, close);
       if (!text || !alphaNumericPattern.test(text) || text.includes('*')) invalidQuery();
       tokens.push({ kind: 'phrase', expression: `"${text}"` });
@@ -86,7 +85,7 @@ function tokenize(query: string): Token[] {
       continue;
     }
     const start = pos;
-    while (pos < input.length && !whitespacePattern.test(input.charAt(pos))) pos++;
+    while (pos < input.length && input[pos] !== ' ') pos++;
     const raw = input.slice(start, pos);
     if (raw.startsWith('-') && raw.length > 1) {
       invalidQuery(

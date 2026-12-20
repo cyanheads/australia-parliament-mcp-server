@@ -4,8 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logger } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fold } from '@/services/members/handbook.js';
 import { MemberSnapshot } from '@/services/members/member-snapshot.js';
-import { type MemberData, memberDataSchema } from '@/services/members/member-types.js';
+import {
+  type MemberData,
+  type MemberHistory,
+  memberDataSchema,
+} from '@/services/members/member-types.js';
 import { MembersService } from '@/services/members/members-service.js';
 import {
   createParliamentSources,
@@ -817,5 +822,1126 @@ describe('member snapshot', () => {
       otherSameHouseTermIds: [],
     });
     expect(snapshot.seatTermScope('member/795')?.otherSameHouseTermIds).toEqual([]);
+  });
+
+  function createMember(
+    overrides: Partial<MemberHistory> & Pick<MemberHistory, 'name'>,
+  ): MemberHistory {
+    const [given = overrides.name, ...rest] = overrides.name.split(' ');
+    return {
+      phid: null,
+      person_id: null,
+      party: null,
+      abbreviation: null,
+      houses: ['representatives'],
+      electorate: null,
+      state: null,
+      from: null,
+      until: null,
+      sitting_now: false,
+      handbook_available: true,
+      given_name: given,
+      family_name: rest.join(' ') || given,
+      preferred_name: null,
+      middle_names: null,
+      birth: null,
+      death: null,
+      parliaments: [],
+      service: [],
+      party_service: [],
+      positions: [],
+      ministries: [],
+      shadow_ministries: [],
+      occupations: [],
+      qualifications: [],
+      seat_terms: [],
+      ...overrides,
+    };
+  }
+
+  function createSnapshot(
+    members: MemberHistory[],
+    references: Partial<MemberData['references']> = {},
+  ): MemberSnapshot {
+    return new MemberSnapshot({
+      version: 1,
+      fetched_at: '2026-12-13T00:00:00.000Z',
+      refresh_day: '2026-12-13',
+      upstream_refresh: [],
+      references: {
+        parties: [],
+        electorates: [],
+        states: [],
+        parliaments: [],
+        ...references,
+      },
+      members,
+    });
+  }
+
+  it('characterizes pre-change ASCII folding, connector-free office matching, and undated party filtering', () => {
+    expect(fold("Australia's Voice")).toBe("australia's voice");
+    expect(fold('Anti-Socialist Party')).toBe('anti-socialist party');
+    expect(fold('ALP (A-C)')).not.toBe(fold('ALP (N-C)'));
+    expect(fold('Ádie McKay')).toBe('adie mckay');
+    expect(fold('  New South Wales  ')).toBe('new south wales');
+
+    const snapshot = createSnapshot(
+      [
+        createMember({
+          phid: 'OB1',
+          person_id: 'person/9001',
+          name: "Pat O'Brien",
+          party: "Australia's Voice",
+          abbreviation: 'AV',
+          electorate: "O'Connor",
+          state: 'Western Australia',
+          from: '2019-05-18',
+          sitting_now: true,
+          parliaments: [46, 47],
+          service: [
+            {
+              house: 'representatives',
+              electorate: "O'Connor",
+              state: 'Western Australia',
+              from: '2019-05-18',
+              until: null,
+              parliaments: [46, 47],
+            },
+          ],
+          party_service: [
+            { party: "Australia's Voice", abbreviation: 'AV', from: '2024-10-09', until: null },
+            {
+              party: 'Liberal Party of Australia',
+              abbreviation: 'LIB',
+              from: '2019-05-18',
+              until: '2024-10-09',
+            },
+          ],
+          ministries: [
+            {
+              role: 'Minister',
+              preposition: 'for',
+              portfolio: 'Health and Aged Care',
+              ministry: 'Test Ministry',
+              ministry_id: 1,
+              from: '2022-06-01',
+              until: '2025-05-13',
+              ministry_from: '2022-06-01',
+              ministry_until: '2025-05-13',
+            },
+          ],
+        }),
+      ],
+      {
+        parties: [
+          {
+            id: 4,
+            name: 'Liberal Party of Australia',
+            abbreviation: 'LIB',
+            aliases: ['Liberal Party', 'Country Liberal Party'],
+          },
+          {
+            id: 14,
+            name: 'Australian Labor Party (Anti-Communist)',
+            abbreviation: 'ALP (A-C)',
+            aliases: [],
+          },
+          {
+            id: 15,
+            name: 'Australian Labor Party (Non-Communist)',
+            abbreviation: 'ALP (N-C)',
+            aliases: [],
+          },
+          { id: 17, name: 'Anti-Socialist Party', abbreviation: 'ANTI-SOC', aliases: [] },
+          { id: 19, name: 'Independent', abbreviation: 'IND', aliases: [] },
+          { id: 80, name: "Australia's Voice", abbreviation: 'AV', aliases: [] },
+        ],
+        electorates: [
+          { name: 'Eden-Monaro', state: 'New South Wales', established: '1901', ceased: null },
+          { name: "O'Connor", state: 'Western Australia', established: '1980', ceased: null },
+        ],
+        states: [
+          { name: 'New South Wales', abbreviation: 'NSW' },
+          { name: 'Western Australia', abbreviation: 'WA' },
+        ],
+        parliaments: [
+          { number: 46, election: '2019-05-18', opening: '2019-07-02', dissolution: '2022-04-11' },
+          { number: 47, election: '2022-05-21', opening: '2022-07-26', dissolution: '2025-03-28' },
+        ],
+      },
+    );
+    expect(snapshot.partyFilter("Australia's Voice")).toEqual({ names: ["australia's voice"] });
+    expect(snapshot.partyFilter('Anti-Socialist Party')).toEqual({
+      names: ['anti-socialist party'],
+    });
+    expect(snapshot.partyFilter('ALP (A-C)')).toEqual({
+      names: ['australian labor party (anti-communist)'],
+    });
+    expect(snapshot.partyFilter('ALP (N-C)')).toEqual({
+      names: ['australian labor party (non-communist)'],
+    });
+    expect(snapshot.partyFilter('CLP')).toMatchObject({
+      error: { data: { reason: 'ambiguous_party' } },
+    });
+    expect(snapshot.resolveMember("O'Brien")?.phid).toBe('OB1');
+    expect(snapshot.search({ electorate: "O'Connor", state: 'Western Australia' })).toHaveLength(1);
+    expect(snapshot.search({ office: 'Minister Health', office_date: '2023-06-19' })).toHaveLength(
+      1,
+    );
+    expect(
+      snapshot.search({ office: 'Minister for Health and Aged Care', office_date: '2023-06-19' }),
+    ).toHaveLength(1);
+    expect(snapshot.search({ office: 'for', office_date: '2023-06-19' })).toHaveLength(0);
+    expect(snapshot.search({ office: 'Minister for', office_date: '2023-06-19' })).toHaveLength(0);
+    expect(snapshot.search({ office: 'for Health', office_date: '2023-06-19' })).toHaveLength(0);
+    // Without service_date, party alone matches the latest party only.
+    expect(snapshot.search({ party: "Australia's Voice" })).toHaveLength(1);
+    expect(snapshot.search({ party: 'Liberal' })).toHaveLength(0);
+  });
+
+  it('normalizes typographic apostrophes, quotes, Unicode dashes, and repeated whitespace across fold, parties, states, electorates, and names', () => {
+    expect(fold('Australia’s Voice')).toBe("australia's voice");
+    expect(fold('Australia‘s Voice')).toBe("australia's voice");
+    expect(fold('Australiaʼs Voice')).toBe("australia's voice");
+    expect(fold('Anti–Socialist Party')).toBe('anti-socialist party');
+    expect(fold('Anti—Socialist Party')).toBe('anti-socialist party');
+    expect(fold('Anti‑Socialist Party')).toBe('anti-socialist party');
+    expect(fold('Anti‐Socialist Party')).toBe('anti-socialist party');
+    expect(fold('Anti‒Socialist―Party')).toBe('anti-socialist-party');
+    expect(fold('New  South\t\nWales')).toBe('new south wales');
+    expect(fold('New\u00A0South\u00A0Wales')).toBe('new south wales');
+    expect(fold('“Quoted”')).toBe('"quoted"');
+
+    const snapshot = createSnapshot(
+      [
+        createMember({
+          phid: 'OB1',
+          person_id: 'person/9001',
+          name: "Pat O'Brien",
+          party: 'Australia’s Voice',
+          abbreviation: 'AV',
+          electorate: "O'Connor",
+          state: 'Western Australia',
+          from: '2022-05-21',
+          sitting_now: true,
+          service: [
+            {
+              house: 'representatives',
+              electorate: "O'Connor",
+              state: 'Western Australia',
+              from: '2022-05-21',
+              until: null,
+              parliaments: [],
+            },
+          ],
+          party_service: [
+            { party: 'Australia’s Voice', abbreviation: 'AV', from: '2022-05-21', until: null },
+          ],
+        }),
+        createMember({
+          phid: 'EM1',
+          person_id: 'person/9002',
+          name: 'Sam Reid',
+          party: 'Anti-Socialist Party',
+          abbreviation: 'ANTI-SOC',
+          electorate: 'Eden-Monaro',
+          state: 'New South Wales',
+          from: '1906-12-12',
+          until: '1909-05-26',
+          service: [
+            {
+              house: 'representatives',
+              electorate: 'Eden-Monaro',
+              state: 'New South Wales',
+              from: '1906-12-12',
+              until: '1909-05-26',
+              parliaments: [],
+            },
+          ],
+          party_service: [
+            {
+              party: 'Anti-Socialist Party',
+              abbreviation: 'ANTI-SOC',
+              from: '1906-12-12',
+              until: '1909-05-26',
+            },
+          ],
+        }),
+      ],
+      {
+        parties: [
+          {
+            id: 4,
+            name: 'Liberal Party of Australia',
+            abbreviation: 'LIB',
+            aliases: ['Liberal Party', 'Country Liberal Party'],
+          },
+          {
+            id: 14,
+            name: 'Australian Labor Party (Anti-Communist)',
+            abbreviation: 'ALP (A-C)',
+            aliases: [],
+          },
+          {
+            id: 15,
+            name: 'Australian Labor Party (Non-Communist)',
+            abbreviation: 'ALP (N-C)',
+            aliases: [],
+          },
+          { id: 17, name: 'Anti-Socialist Party', abbreviation: 'ANTI-SOC', aliases: [] },
+          { id: 80, name: "Australia's Voice", abbreviation: 'AV', aliases: [] },
+        ],
+        electorates: [
+          { name: 'Bay', state: 'New South Wales', established: '2019', ceased: null },
+          { name: 'B-ay', state: 'Queensland', established: '2019', ceased: null },
+          { name: 'Eden-Monaro', state: 'New South Wales', established: '1901', ceased: null },
+          { name: "O'Connor", state: 'Western Australia', established: '1980', ceased: null },
+        ],
+        states: [
+          { name: 'New South Wales', abbreviation: 'NSW' },
+          { name: 'Queensland', abbreviation: 'Qld' },
+          { name: 'Western Australia', abbreviation: 'WA' },
+        ],
+      },
+    );
+
+    // Typographic apostrophes (U+2019, U+2018, U+02BC) and dashes (\p{Pd}) resolve to canonical parties.
+    for (const party of [
+      "Australia's Voice",
+      'Australia’s Voice',
+      'Australia‘s Voice',
+      'Australiaʼs Voice',
+      "Australia's  Voice",
+    ]) {
+      expect(snapshot.partyFilter(party), party).toEqual({ names: ["australia's voice"] });
+      expect(
+        snapshot.search({ party }).map((r) => r.phid),
+        party,
+      ).toEqual(['OB1']);
+    }
+    for (const party of [
+      'Anti-Socialist Party',
+      'Anti–Socialist Party',
+      'Anti—Socialist Party',
+      'Anti‑Socialist Party',
+      'Anti‐Socialist  Party',
+    ]) {
+      expect(snapshot.partyFilter(party), party).toEqual({ names: ['anti-socialist party'] });
+      expect(
+        snapshot.search({ party }).map((r) => r.phid),
+        party,
+      ).toEqual(['EM1']);
+    }
+    // Hyphens stay mapped, never stripped, so ALP (A-C) and ALP (N-C) remain distinct.
+    expect(snapshot.partyFilter('ALP (A–C)')).toEqual({
+      names: ['australian labor party (anti-communist)'],
+    });
+    expect(snapshot.partyFilter('ALP (N–C)')).toEqual({
+      names: ['australian labor party (non-communist)'],
+    });
+    // Ambiguous party stays rejected even with repeated spaces.
+    for (const ambiguous of ['Country Liberal Party', 'Country  Liberal  Party', 'CLP']) {
+      expect(snapshot.partyFilter(ambiguous), ambiguous).toMatchObject({
+        error: { data: { reason: 'ambiguous_party' } },
+      });
+    }
+    // State with repeated spaces matches canonical state.
+    expect(snapshot.search({ state: 'New  South  Wales' }).map((r) => r.phid)).toEqual(['EM1']);
+    expect(snapshot.search({ state: 'Western\t\nAustralia' }).map((r) => r.phid)).toEqual(['OB1']);
+    // Electorates with typographic apostrophes/dashes and whitespace resolve cleanly, preserving collision distinctness.
+    for (const electorate of ['O’Connor', 'O‘Connor', 'OʼConnor', 'OConnor']) {
+      expect(
+        snapshot.search({ electorate }).map((r) => r.phid),
+        electorate,
+      ).toEqual(['OB1']);
+    }
+    for (const electorate of ['Eden–Monaro', 'Eden—Monaro', 'Eden‑Monaro', 'Eden  Monaro']) {
+      expect(
+        snapshot.search({ electorate }).map((r) => r.phid),
+        electorate,
+      ).toEqual(['EM1']);
+    }
+    expect(snapshot.search({ electorate: 'B–ay' })).toEqual([]);
+    expect(() => snapshot.search({ electorate: 'B  ay' })).toThrow(
+      expect.objectContaining({ data: { reason: 'unknown_electorate' } }),
+    );
+    // U+02BC splits like ASCII apostrophe in member name tokens.
+    for (const selector of ["O'Brien", 'O’Brien', 'O‘Brien', 'OʼBrien', 'Pat  OʼBrien']) {
+      expect(snapshot.resolveMember(selector)?.phid, selector).toBe('OB1');
+    }
+  });
+
+  it('matches partial office titles around every Handbook preposition and repeated-preposition portfolio while preserving #21 exclusion and non-empty sides', () => {
+    const mkAppointment = (
+      role: string,
+      preposition: string | null,
+      portfolio: string | null,
+      from = '2022-06-01',
+      until: string | null = '2025-05-13',
+    ) => ({
+      role,
+      preposition,
+      portfolio,
+      ministry: 'Test Ministry',
+      ministry_id: 1,
+      from,
+      until,
+      ministry_from: from,
+      ministry_until: until,
+    });
+    const mkMember = (
+      phid: string,
+      name: string,
+      ministries: ReturnType<typeof mkAppointment>[],
+      shadow_ministries: ReturnType<typeof mkAppointment>[] = [],
+    ): MemberHistory =>
+      createMember({
+        phid,
+        name,
+        party: 'Australian Labor Party',
+        abbreviation: 'ALP',
+        state: 'New South Wales',
+        from: '1990-01-01',
+        sitting_now: true,
+        ministries,
+        shadow_ministries,
+      });
+
+    // All 21 non-empty Handbook prepositions plus role-only and repeated-preposition portfolios.
+    const prepositionCases: [string, string, string, string, string][] = [
+      ['P01', 'Minister', 'for', 'Health and Aged Care', 'Minister for Health'],
+      [
+        'P02',
+        'Minister',
+        'Assisting the',
+        'Minister for Trade and Customs',
+        'Minister Assisting the Trade',
+      ],
+      ['P03', 'Leader of the Opposition', 'in the', 'Senate', 'Leader in the Senate'],
+      ['P04', 'Assistant Minister', 'to the', 'Postmaster-General', 'Assistant to the Postmaster'],
+      ['P05', 'Vice-President', 'of the', 'Executive Council', 'Vice-President of the Council'],
+      ['P06', 'Minister', 'for the', 'Royal Australian Navy', 'Minister for the Navy'],
+      [
+        'P07',
+        'Opposition Spokesperson',
+        'on',
+        'Postal and Telecommunications Commissions and on Tourism',
+        'Opposition Spokesperson on Tourism',
+      ],
+      [
+        'P08',
+        'Parliamentary Secretary',
+        'to the Minister for',
+        'Defence',
+        'Parliamentary Secretary to the Minister for Defence',
+      ],
+      ['P09', 'Minister', 'of', 'Home and Territories', 'Minister of Territories'],
+      [
+        'P10',
+        'Parliamentary Secretary',
+        'to the Minister for the',
+        'Environment and Heritage',
+        'Parliamentary Secretary to the Minister for the Environment',
+      ],
+      [
+        'P11',
+        'Shadow Parliamentary Secretary',
+        'representing the',
+        'Shadow Minister for Health in the Senate',
+        'Shadow Parliamentary Secretary representing the Health',
+      ],
+      ['P12', 'Shadow Minister', 'without', 'Portfolio', 'Shadow Minister without Portfolio'],
+      [
+        'P13',
+        'Parliamentary Secretary',
+        'to',
+        'Cabinet and Executive',
+        'Parliamentary Secretary to Cabinet',
+      ],
+      [
+        'P14',
+        'Minister',
+        'Assisting on',
+        'Deregulation and Public Sector Superannuation',
+        'Minister Assisting on Deregulation',
+      ],
+      [
+        'P15',
+        'Minister without Portfolio',
+        'Directing Negotiations for',
+        'Trade Treaties',
+        'Minister Directing Negotiations for Treaties',
+      ],
+      [
+        'P16',
+        'Minister',
+        'Representing the Postmaster-General in the',
+        'House of Representatives',
+        'Minister Representing the Postmaster-General in the House',
+      ],
+      [
+        'P17',
+        'Minister',
+        'Assisting for the',
+        'Digital Economy and Innovation',
+        'Minister Assisting for the Digital',
+      ],
+      [
+        'P18',
+        'Minister Assisting',
+        'the',
+        'Prime Minister and Cabinet',
+        'Minister Assisting the Cabinet',
+      ],
+      [
+        'P19',
+        'Minister Assisting',
+        'the Minister for the',
+        'National Disability Insurance Scheme',
+        'Minister Assisting the Minister for the Disability',
+      ],
+      [
+        'P20',
+        'Assistant Minister',
+        'for a',
+        'Future Made in Australia',
+        'Assistant Minister for a Future',
+      ],
+      [
+        'P21',
+        'Shadow Minister',
+        'Assisting for',
+        'Fisheries and Forestry',
+        'Shadow Minister Assisting for Forestry',
+      ],
+    ];
+
+    const members: MemberHistory[] = [
+      ...prepositionCases.map(([phid, role, prep, portfolio]) =>
+        mkMember(phid, `Member ${phid}`, [mkAppointment(role, prep, portfolio)]),
+      ),
+      // Repeated preposition in portfolio (real Handbook rows).
+      mkMember(
+        'R1',
+        'Andrew Leigh',
+        [],
+        [mkAppointment('Shadow Minister', 'for', 'Charities and Not-for-Profits')],
+      ),
+      mkMember(
+        'R2',
+        'Mabo Shadow',
+        [],
+        [mkAppointment('Shadow Minister', 'for', 'Defence with Responsibility for Mabo')],
+      ),
+      mkMember('R3', 'Trade Tourist', [
+        mkAppointment(
+          'Minister',
+          'for',
+          'Tourist Activities Assisting the Minister for Trade and Industry',
+        ),
+      ]),
+      // #21 exclusion test on 1992-10-01.
+      mkMember('D1', 'Robert Ray', [
+        mkAppointment('Minister', 'for', 'Defence', '1990-04-04', '1996-03-11'),
+      ]),
+      mkMember('D2', 'Gordon Bilney', [
+        mkAppointment(
+          'Minister',
+          'for',
+          'Defence Science and Personnel',
+          '1990-04-04',
+          '1993-03-24',
+        ),
+      ]),
+      mkMember('D3', 'Roger Price', [
+        mkAppointment(
+          'Parliamentary Secretary',
+          'to the Minister for',
+          'Defence',
+          '1991-12-27',
+          '1993-03-24',
+        ),
+      ]),
+      // Assistant & Shadow sharing preposition 'for' with P01.
+      mkMember('H2', 'Ged Kearney', [
+        mkAppointment('Assistant Minister', 'for', 'Health and Aged Care'),
+      ]),
+      mkMember(
+        'H3',
+        'Anne Ruston',
+        [],
+        [mkAppointment('Shadow Minister', 'for', 'Health and Aged Care')],
+      ),
+      // Role-only appointment and synthetic prep-with-null-portfolio edge case.
+      mkMember('PM', 'Prime Leader', [mkAppointment('Prime Minister', null, null)]),
+      mkMember('NULLP', 'Null Portfolio', [mkAppointment('Minister', 'for', null)]),
+    ];
+
+    const snapshot = createSnapshot(members);
+
+    // Every one of the 21 Handbook prepositions matches its partial connector query.
+    for (const [phid, _role, _prep, _portfolio, query] of prepositionCases) {
+      expect(
+        snapshot.search({ office: query, office_date: '2023-06-19' }).map((r) => r.phid),
+        `${phid}: ${query}`,
+      ).toContain(phid);
+    }
+
+    // Partial connector query matches Minister, Assistant Minister, Shadow Minister sharing 'for',
+    // plus P11 whose portfolio text literally contains "Shadow Minister for Health in the Senate" (matching connector-free form).
+    const healthWithFor = snapshot
+      .search({ office: 'Minister for Health', office_date: '2023-06-19' })
+      .map((r) => r.phid)
+      .sort();
+    const healthWithoutFor = snapshot
+      .search({ office: 'Minister Health', office_date: '2023-06-19' })
+      .map((r) => r.phid)
+      .sort();
+    expect(healthWithFor).toEqual(['H2', 'H3', 'P01', 'P11']);
+    expect(healthWithFor).toEqual(healthWithoutFor);
+
+    // Repeated-preposition portfolios match both partial and full titles.
+    expect(
+      snapshot.search({ office: 'Shadow Minister for Not-for-Profits' }).map((r) => r.phid),
+    ).toEqual(['R1']);
+    expect(
+      snapshot
+        .search({ office: 'Shadow Minister for Charities and Not-for-Profits' })
+        .map((r) => r.phid),
+    ).toEqual(['R1']);
+    expect(snapshot.search({ office: 'Shadow Minister for Mabo' }).map((r) => r.phid)).toEqual([
+      'R2',
+    ]);
+    expect(
+      snapshot
+        .search({ office: 'Minister for Trade' })
+        .map((r) => r.phid)
+        .sort(),
+    ).toEqual(['P02', 'R3']);
+    expect(snapshot.search({ office: 'Minister for Tourist Trade' }).map((r) => r.phid)).toEqual([
+      'R3',
+    ]);
+
+    // #21 exclusion: both connector-free and connector queries exclude Parliamentary Secretary (to the Minister for).
+    for (const office of ['Minister Defence', 'Minister for Defence']) {
+      expect(
+        snapshot
+          .search({ office, office_date: '1992-10-01' })
+          .map((r) => r.phid)
+          .sort(),
+        office,
+      ).toEqual(['D1', 'D2']);
+    }
+    expect(
+      snapshot
+        .search({
+          office: 'Parliamentary Secretary to the Minister for Defence',
+          office_date: '1992-10-01',
+        })
+        .map((r) => r.phid),
+    ).toEqual(['D3']);
+
+    // Non-empty sides guard: connector-only and dangling queries must not wildcard-match.
+    // On 1992-10-01 only D1, D2, D3 are active (none carry 'for' in role/portfolio).
+    for (const dangling of [
+      'for',
+      'Minister for',
+      'for Defence',
+      'to the Minister for',
+      'Parliamentary Secretary to the Minister for',
+    ]) {
+      expect(snapshot.search({ office: dangling, office_date: '1992-10-01' }), dangling).toEqual(
+        [],
+      );
+    }
+    // Reversed order around a connector does not match, while connector-free reversed order still does.
+    expect(snapshot.search({ office: 'Defence for Minister', office_date: '1992-10-01' })).toEqual(
+      [],
+    );
+    expect(
+      snapshot
+        .search({ office: 'Defence Minister', office_date: '1992-10-01' })
+        .map((r) => r.phid)
+        .sort(),
+    ).toEqual(['D1', 'D2']);
+    // Role-only matches without connector (alongside P18 whose portfolio contains "Prime Minister");
+    // synthetic null-portfolio with prep never matches.
+    expect(
+      snapshot
+        .search({ office: 'Prime Minister' })
+        .map((r) => r.phid)
+        .sort(),
+    ).toEqual(['P18', 'PM']);
+    expect(snapshot.search({ office: 'Prime for Minister' })).toEqual([]);
+    expect(
+      snapshot
+        .search({ office: 'Minister for Health', office_date: '2023-06-19' })
+        .map((r) => r.phid),
+    ).not.toContain('NULLP');
+    // Multi-word connector matching with repeated tokens still matches valid splits and rejects mismatches.
+    expect(
+      snapshot
+        .search({
+          office: `${'Minister '.repeat(50)}for ${'Health '.repeat(50)}`,
+          office_date: '2023-06-19',
+        })
+        .map((r) => r.phid)
+        .sort(),
+    ).toEqual(['H2', 'H3', 'P01', 'P11']);
+    expect(
+      snapshot.search({
+        office: `${'Minister '.repeat(50)}${'for '.repeat(50)}Unmatched`,
+        office_date: '2023-06-19',
+      }),
+    ).toEqual([]);
+  });
+
+  it('filters historical seat and party membership on service_date across transition days, party changes, multi-parliament senators, party_service gaps, and OpenAustralia-only records', () => {
+    const snapshot = createSnapshot(
+      [
+        // Outgoing election-day MP (Kooyong, Parliament 46, until 2022-05-21 === Parliament 46 bounds.endExclusive).
+        createMember({
+          phid: 'FKL',
+          person_id: 'person/10734',
+          name: 'Josh Frydenberg',
+          party: 'Liberal Party of Australia',
+          abbreviation: 'LIB',
+          electorate: 'Kooyong',
+          state: 'Victoria',
+          from: '2010-08-21',
+          until: '2022-05-21',
+          parliaments: [46],
+          service: [
+            {
+              house: 'representatives',
+              electorate: 'Kooyong',
+              state: 'Victoria',
+              from: '2019-05-18',
+              until: '2022-05-21',
+              parliaments: [46],
+            },
+          ],
+          party_service: [
+            {
+              party: 'Liberal Party of Australia',
+              abbreviation: 'LIB',
+              from: '2010-08-21',
+              until: '2022-05-21',
+            },
+          ],
+        }),
+        // Incoming election-day MP (Kooyong, Parliament 47+, from 2022-05-21, open term).
+        createMember({
+          phid: '297660',
+          person_id: 'person/10975',
+          name: 'Monique Ryan',
+          party: 'Independent',
+          abbreviation: 'IND',
+          electorate: 'Kooyong',
+          state: 'Victoria',
+          from: '2022-05-21',
+          sitting_now: true,
+          parliaments: [47, 48],
+          service: [
+            {
+              house: 'representatives',
+              electorate: 'Kooyong',
+              state: 'Victoria',
+              from: '2025-05-03',
+              until: null,
+              parliaments: [48],
+            },
+            {
+              house: 'representatives',
+              electorate: 'Kooyong',
+              state: 'Victoria',
+              from: '2022-05-21',
+              until: '2025-05-03',
+              parliaments: [47],
+            },
+          ],
+          party_service: [
+            { party: 'Independent', abbreviation: 'IND', from: '2022-05-21', until: null },
+          ],
+        }),
+        // Mid-term party changer: Liberal -> Independent on 2023-11-14 (card retains latest Independent).
+        createMember({
+          phid: 'MT4',
+          person_id: 'person/10099',
+          name: 'Russell Broadbent',
+          party: 'Independent',
+          abbreviation: 'IND',
+          electorate: 'Monash',
+          state: 'Victoria',
+          from: '2004-10-09',
+          until: '2025-05-03',
+          parliaments: [46, 47],
+          service: [
+            {
+              house: 'representatives',
+              electorate: 'Monash',
+              state: 'Victoria',
+              from: '2022-05-21',
+              until: '2025-05-03',
+              parliaments: [47],
+            },
+          ],
+          party_service: [
+            { party: 'Independent', abbreviation: 'IND', from: '2023-11-14', until: '2025-05-03' },
+            {
+              party: 'Liberal Party of Australia',
+              abbreviation: 'LIB',
+              from: '2004-10-09',
+              until: '2023-11-14',
+            },
+          ],
+        }),
+        // Resigned before 2023-05-31.
+        createMember({
+          phid: 'M2Y',
+          name: 'Alan Tudge',
+          party: 'Liberal Party of Australia',
+          abbreviation: 'LIB',
+          electorate: 'Aston',
+          state: 'Victoria',
+          from: '2010-08-21',
+          until: '2023-02-17',
+          parliaments: [47],
+          service: [
+            {
+              house: 'representatives',
+              electorate: 'Aston',
+              state: 'Victoria',
+              from: '2022-05-21',
+              until: '2023-02-17',
+              parliaments: [47],
+            },
+          ],
+          party_service: [
+            {
+              party: 'Liberal Party of Australia',
+              abbreviation: 'LIB',
+              from: '2010-08-21',
+              until: '2023-02-17',
+            },
+          ],
+        }),
+        // Won by-election after 2023-05-31.
+        createMember({
+          phid: '306489',
+          name: 'Cameron Caldwell',
+          party: 'Liberal Party of Australia',
+          abbreviation: 'LIB',
+          electorate: 'Fadden',
+          state: 'Queensland',
+          from: '2023-07-15',
+          sitting_now: true,
+          parliaments: [47, 48],
+          service: [
+            {
+              house: 'representatives',
+              electorate: 'Fadden',
+              state: 'Queensland',
+              from: '2023-07-15',
+              until: null,
+              parliaments: [47, 48],
+            },
+          ],
+          party_service: [
+            {
+              party: 'Liberal Party of Australia',
+              abbreviation: 'LIB',
+              from: '2023-07-15',
+              until: null,
+            },
+          ],
+        }),
+        // Multi-parliament Senator spanning Parliaments 46 & 47 in one continuous service row.
+        createMember({
+          phid: 'SEN46',
+          name: 'Jane Senator',
+          party: 'Liberal Party of Australia',
+          abbreviation: 'LIB',
+          houses: ['senate'],
+          state: 'Queensland',
+          from: '2019-07-01',
+          until: '2025-06-30',
+          parliaments: [46, 47],
+          service: [
+            {
+              house: 'senate',
+              electorate: null,
+              state: 'Queensland',
+              from: '2019-07-01',
+              until: '2025-06-30',
+              parliaments: [46, 47],
+            },
+          ],
+          party_service: [
+            {
+              party: 'Liberal Party of Australia',
+              abbreviation: 'LIB',
+              from: '2019-07-01',
+              until: '2025-06-30',
+            },
+          ],
+        }),
+        // Currently sitting cross-house member (was Liberal Senator in 2020, now House Independent).
+        createMember({
+          phid: 'A1',
+          person_id: 'person/10001',
+          name: 'Ada McKay',
+          party: 'Independent',
+          abbreviation: 'IND',
+          houses: ['representatives', 'senate'],
+          electorate: 'Bay',
+          state: 'New South Wales',
+          from: '2019-05-18',
+          sitting_now: true,
+          parliaments: [46, 47, 48],
+          service: [
+            {
+              house: 'representatives',
+              electorate: 'Bay',
+              state: 'New South Wales',
+              from: '2022-05-21',
+              until: null,
+              parliaments: [47, 48],
+            },
+            {
+              house: 'senate',
+              electorate: null,
+              state: 'Queensland',
+              from: '2019-05-18',
+              until: '2022-05-20',
+              parliaments: [46],
+            },
+          ],
+          party_service: [
+            { party: 'Independent', abbreviation: 'IND', from: '2024-01-01', until: null },
+            {
+              party: 'Liberal Party of Australia',
+              abbreviation: 'LIB',
+              from: '2019-05-18',
+              until: '2023-12-31',
+            },
+          ],
+        }),
+        // party_service gap: service starts 2026-08-20, party_service starts 2026-08-23.
+        createMember({
+          phid: '25813',
+          name: 'Vanessa Bleyer',
+          party: 'Australian Greens',
+          abbreviation: 'GRN',
+          houses: ['senate'],
+          state: 'Tasmania',
+          from: '2026-08-20',
+          sitting_now: true,
+          parliaments: [48],
+          service: [
+            {
+              house: 'senate',
+              electorate: null,
+              state: 'Tasmania',
+              from: '2026-08-20',
+              until: null,
+              parliaments: [48],
+            },
+          ],
+          party_service: [
+            { party: 'Australian Greens', abbreviation: 'GRN', from: '2026-08-23', until: null },
+          ],
+        }),
+        // OpenAustralia-only member with dated seat_terms (Liberal then Speaker with null party).
+        createMember({
+          person_id: 'person/10003',
+          name: 'Cara Archive',
+          electorate: 'Bay',
+          state: 'New South Wales',
+          from: '2019-05-18',
+          until: '2022-05-20',
+          handbook_available: false,
+          parliaments: [46],
+          service: [
+            {
+              house: 'representatives',
+              electorate: 'Bay',
+              state: 'New South Wales',
+              from: '2021-01-01',
+              until: '2022-05-20',
+              parliaments: [46],
+            },
+            {
+              house: 'representatives',
+              electorate: 'Bay',
+              state: 'New South Wales',
+              from: '2019-05-18',
+              until: '2020-12-31',
+              parliaments: [46],
+            },
+          ],
+          seat_terms: [
+            {
+              id: 'member/20004',
+              person_id: 'person/10003',
+              house: 'representatives',
+              electorate: 'Bay',
+              state: 'New South Wales',
+              from: '2021-01-01',
+              until: '2022-05-20',
+              party: null,
+              office_code: 'SPK',
+              start_reason: 'changed_party',
+              end_reason: 'general_election',
+            },
+            {
+              id: 'member/20003',
+              person_id: 'person/10003',
+              house: 'representatives',
+              electorate: 'Bay',
+              state: 'New South Wales',
+              from: '2019-05-18',
+              until: '2020-12-31',
+              party: 'Liberal Party',
+              office_code: null,
+              start_reason: 'general_election',
+              end_reason: 'changed_party',
+            },
+          ],
+        }),
+      ],
+      {
+        parties: [
+          {
+            id: 4,
+            name: 'Liberal Party of Australia',
+            abbreviation: 'LIB',
+            aliases: ['Liberal Party'],
+          },
+          { id: 7, name: 'Australian Greens', abbreviation: 'GRN', aliases: [] },
+          { id: 19, name: 'Independent', abbreviation: 'IND', aliases: [] },
+        ],
+        electorates: [
+          { name: 'Kooyong', state: 'Victoria', established: '1901', ceased: null },
+          { name: 'Monash', state: 'Victoria', established: '2019', ceased: null },
+          { name: 'Fadden', state: 'Queensland', established: '1977', ceased: null },
+          { name: 'Aston', state: 'Victoria', established: '1984', ceased: null },
+          { name: 'Bay', state: 'New South Wales', established: '2019', ceased: null },
+        ],
+        states: [
+          { name: 'New South Wales', abbreviation: 'NSW' },
+          { name: 'Queensland', abbreviation: 'Qld' },
+          { name: 'Tasmania', abbreviation: 'Tas' },
+          { name: 'Victoria', abbreviation: 'Vic' },
+        ],
+        parliaments: [
+          { number: 46, election: '2019-05-18', opening: '2019-07-02', dissolution: '2022-04-11' },
+          { number: 47, election: '2022-05-21', opening: '2022-07-26', dissolution: '2025-03-28' },
+          { number: 48, election: '2025-05-03', opening: '2025-07-22', dissolution: null },
+        ],
+      },
+    );
+
+    // 2023-05-31 House Liberals: excludes Tudge (resigned) & Caldwell (later by-election), includes Broadbent (latest party Independent) & Ada.
+    const lib2023 = snapshot.search({
+      house: 'representatives',
+      party: 'Liberal',
+      service_date: '2023-05-31',
+    });
+    expect(lib2023.map((r) => r.phid)).toEqual(['MT4', 'A1']);
+    expect(lib2023.find((r) => r.phid === 'MT4')?.party).toBe('Independent');
+
+    // Same-day party change: later-starting affiliation wins on 2023-11-14.
+    expect(
+      snapshot.search({ name: 'Broadbent', party: 'Liberal', service_date: '2023-11-13' }),
+    ).toHaveLength(1);
+    expect(
+      snapshot.search({ name: 'Broadbent', party: 'Independent', service_date: '2023-11-13' }),
+    ).toHaveLength(0);
+    expect(
+      snapshot.search({ name: 'Broadbent', party: 'Independent', service_date: '2023-11-14' }),
+    ).toHaveLength(1);
+    expect(
+      snapshot.search({ name: 'Broadbent', party: 'Liberal', service_date: '2023-11-14' }),
+    ).toHaveLength(0);
+
+    // Transition day (2022-05-21 Kooyong): both outgoing and incoming holders match.
+    expect(
+      snapshot.search({ electorate: 'Kooyong', service_date: '2022-05-21' }).map((r) => r.phid),
+    ).toEqual(['FKL', '297660']);
+
+    // service_date + parliament + party must NOT clip by parliament bounds.
+    expect(
+      snapshot
+        .search({
+          electorate: 'Kooyong',
+          parliament: 46,
+          service_date: '2022-05-21',
+          party: 'Liberal',
+        })
+        .map((r) => r.phid),
+    ).toEqual(['FKL']);
+    expect(
+      snapshot
+        .search({ parliament: 46, service_date: '2023-05-31', party: 'Liberal' })
+        .map((r) => r.phid),
+    ).toEqual(['SEN46']);
+
+    // party_service gap: matches without party, does not fabricate affiliation with party.
+    expect(
+      snapshot.search({ name: 'Bleyer', service_date: '2026-08-21' }).map((r) => r.phid),
+    ).toEqual(['25813']);
+    expect(
+      snapshot.search({ name: 'Bleyer', service_date: '2026-08-21', party: 'Greens' }),
+    ).toEqual([]);
+    expect(
+      snapshot
+        .search({ name: 'Bleyer', service_date: '2026-08-23', party: 'Greens' })
+        .map((r) => r.phid),
+    ).toEqual(['25813']);
+
+    // OpenAustralia-only member checks matching dated seat_terms.
+    expect(
+      snapshot
+        .search({ name: 'Cara', service_date: '2020-06-01', party: 'Liberal' })
+        .map((r) => r.person_id),
+    ).toEqual(['person/10003']);
+    expect(snapshot.search({ name: 'Cara', service_date: '2021-06-01', party: 'Liberal' })).toEqual(
+      [],
+    );
+    expect(
+      snapshot.search({ name: 'Cara', service_date: '2021-06-01' }).map((r) => r.person_id),
+    ).toEqual(['person/10003']);
+
+    // sitting_now + service_date tests current membership only (does not restrict service to open row or party to today).
+    expect(
+      snapshot
+        .search({
+          sitting_now: true,
+          service_date: '2020-01-01',
+          house: 'senate',
+          party: 'Liberal',
+        })
+        .map((r) => r.phid),
+    ).toEqual(['A1']);
+    expect(
+      snapshot
+        .search({
+          sitting_now: false,
+          service_date: '2020-01-01',
+          house: 'senate',
+          party: 'Liberal',
+        })
+        .map((r) => r.phid),
+    ).toEqual(['SEN46']);
+    // Same service row requirement: Ada was in Senate (not Representatives) on 2020-01-01.
+    expect(
+      snapshot.search({ name: 'Ada', service_date: '2020-01-01', house: 'representatives' }),
+    ).toEqual([]);
+    // Open term covers future dates.
+    expect(
+      snapshot.search({ name: 'Ryan', service_date: '2030-01-01' }).map((r) => r.phid),
+    ).toEqual(['297660']);
   });
 });

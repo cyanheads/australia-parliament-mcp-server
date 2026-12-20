@@ -202,6 +202,7 @@ export interface MemberSearch {
   office_date?: string | undefined;
   parliament?: number | undefined;
   party?: string | undefined;
+  service_date?: string | undefined;
   sitting_now?: boolean | undefined;
   state?: string | undefined;
 }

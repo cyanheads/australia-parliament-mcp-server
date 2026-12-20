@@ -96,9 +96,20 @@ const tidy = (value: string | null | undefined) => value?.trim() || null;
 const endDate = (value: string | null | undefined) =>
   value === '1900-01-01' || value === '9999-12-31' ? null : tidy(value);
 
+/** Map typographic apostrophes, quotes, Unicode dashes and repeated whitespace to ASCII while preserving case and diacritics. */
+export function normalizePunctuation(value: string): string {
+  return value
+    .replace(/[’‘ʼ]/gu, "'")
+    .replace(/[“”]/gu, '"')
+    .replace(/\p{Pd}/gu, '-')
+    .replace(/\s+/gu, ' ');
+}
+
 /** Unicode case-folding for names, parties, electorates and states. */
 export function fold(value: string | null | undefined): string {
-  return (value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').trim().toLowerCase();
+  return normalizePunctuation((value ?? '').normalize('NFKD').replace(/\p{M}/gu, ''))
+    .trim()
+    .toLowerCase();
 }
 
 function partyReferences(raw: Handbook['parties']): References['parties'] {

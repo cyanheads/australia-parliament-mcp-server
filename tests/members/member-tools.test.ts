@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { getMemberTool } from '@/mcp-server/tools/definitions/get-member.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { searchMembersTool } from '@/mcp-server/tools/definitions/search-members.tool.js';
-import { memberDataSchema } from '@/services/members/member-types.js';
+import { type MemberData, memberDataSchema } from '@/services/members/member-types.js';
 import { getMembersService, initMembersService } from '@/services/members/members-service.js';
 import {
   createParliamentSources,
@@ -417,6 +417,339 @@ describe('member and reference tool contracts', () => {
         office_date: '2023-01-02',
       }),
       { rows: [], total: 0 },
+    );
+  });
+
+  async function useMutatedCache(filename: string, mutate: (data: MemberData) => void) {
+    const data = memberDataSchema.parse(
+      JSON.parse(await readFile(join(directory, 'members.json'), 'utf8')),
+    );
+    mutate(data);
+    const cachePath = join(directory, filename);
+    await writeFile(cachePath, JSON.stringify(data));
+    initMembersService(cachePath);
+  }
+
+  it('matches partial connector office titles, excludes #21 roles, and rejects dangling connector queries through the tool contract', async () => {
+    expect(searchMembersTool.input.shape.office.description).toContain('Minister for Health');
+    await useMutatedCache('partial-office.json', (data) => {
+      const ada = data.members.find(({ phid }) => phid === 'A1');
+      const ben = data.members.find(({ phid }) => phid === 'B2');
+      const extra1 = data.members.find(({ phid }) => phid === 'X1');
+      if (!ada?.ministries[0] || !ben || !extra1) throw new Error('Missing fixture members');
+      const base = ada.ministries[0];
+      ada.ministries = [
+        {
+          ...base,
+          role: 'Minister',
+          preposition: 'for',
+          portfolio: 'Health and Aged Care',
+          from: '2022-06-01',
+          until: '2025-05-13',
+        },
+        {
+          ...base,
+          role: 'Minister',
+          preposition: 'for',
+          portfolio: 'Defence',
+          from: '1990-04-04',
+          until: '1996-03-11',
+        },
+      ];
+      ada.shadow_ministries = [
+        {
+          ...base,
+          role: 'Shadow Minister',
+          preposition: 'for',
+          portfolio: 'Charities and Not-for-Profits',
+          from: '2021-01-01',
+          until: '2022-05-21',
+        },
+      ];
+      ben.ministries = [
+        {
+          ...base,
+          role: 'Assistant Minister',
+          preposition: 'for',
+          portfolio: 'Health and Aged Care',
+          from: '2022-06-01',
+          until: '2025-05-13',
+        },
+        {
+          ...base,
+          role: 'Parliamentary Secretary',
+          preposition: 'to the Minister for',
+          portfolio: 'Defence',
+          from: '1991-12-27',
+          until: '1993-03-24',
+        },
+      ];
+      extra1.shadow_ministries = [
+        {
+          ...base,
+          role: 'Shadow Minister',
+          preposition: 'for',
+          portfolio: 'Climate Change and Energy',
+          from: '2022-06-05',
+          until: '2025-05-13',
+        },
+      ];
+    });
+
+    expectData(
+      await runToolContract(searchMembersTool, {
+        office: 'Minister for Health',
+        office_date: '2023-06-19',
+      }),
+      { rows: [{ phid: 'A1' }, { phid: 'B2' }], total: 2, next_offset: null },
+    );
+    expectData(
+      await runToolContract(searchMembersTool, {
+        office: 'Shadow Minister for Energy',
+        office_date: '2023-06-19',
+      }),
+      { rows: [{ phid: 'X1' }], total: 1, next_offset: null },
+    );
+    expectData(
+      await runToolContract(searchMembersTool, { office: 'Shadow Minister for Not-for-Profits' }),
+      { rows: [{ phid: 'A1' }], total: 1, next_offset: null },
+    );
+    for (const office of ['Minister Defence', 'Minister for Defence']) {
+      expectData(await runToolContract(searchMembersTool, { office, office_date: '1992-10-01' }), {
+        rows: [{ phid: 'A1' }],
+        total: 1,
+        next_offset: null,
+      });
+    }
+    for (const office of ['for', 'Minister for', 'for Health']) {
+      expectData(await runToolContract(searchMembersTool, { office, office_date: '2023-06-19' }), {
+        rows: [],
+        total: 0,
+        next_offset: null,
+        notices: [expect.stringContaining('No parliamentarians matched')],
+      });
+    }
+  });
+
+  it('accepts typographic apostrophes, dashes, and repeated spaces for party, state, and electorate through the tool contract', async () => {
+    await useMutatedCache('typographic-inputs.json', (data) => {
+      data.references.parties.push(
+        {
+          id: 14,
+          name: 'Australian Labor Party (Anti-Communist)',
+          abbreviation: 'ALP (A-C)',
+          aliases: [],
+        },
+        {
+          id: 15,
+          name: 'Australian Labor Party (Non-Communist)',
+          abbreviation: 'ALP (N-C)',
+          aliases: [],
+        },
+        { id: 17, name: 'Anti-Socialist Party', abbreviation: 'ANTI-SOC', aliases: [] },
+        { id: 80, name: "Australia's Voice", abbreviation: 'AV', aliases: [] },
+      );
+      data.references.electorates.push(
+        { name: "O'Connor", state: 'New South Wales', established: '1980', ceased: null },
+        { name: 'Eden-Monaro', state: 'New South Wales', established: '1901', ceased: null },
+      );
+      const x1 = data.members.find(({ phid }) => phid === 'X1');
+      const x2 = data.members.find(({ phid }) => phid === 'X2');
+      if (!x1 || !x2) throw new Error('Missing extra members');
+      x1.party = "Australia's Voice";
+      x1.abbreviation = 'AV';
+      x1.electorate = "O'Connor";
+      x1.state = 'New South Wales';
+      x1.service = [
+        {
+          house: 'representatives',
+          electorate: "O'Connor",
+          state: 'New South Wales',
+          from: '2022-05-21',
+          until: null,
+          parliaments: [47],
+        },
+      ];
+      x1.party_service = [
+        { party: "Australia's Voice", abbreviation: 'AV', from: '2022-05-21', until: null },
+      ];
+      x2.party = 'Anti-Socialist Party';
+      x2.abbreviation = 'ANTI-SOC';
+      x2.electorate = 'Eden-Monaro';
+      x2.state = 'New South Wales';
+      x2.service = [
+        {
+          house: 'representatives',
+          electorate: 'Eden-Monaro',
+          state: 'New South Wales',
+          from: '1906-12-12',
+          until: '1909-05-26',
+          parliaments: [],
+        },
+      ];
+      x2.party_service = [
+        {
+          party: 'Anti-Socialist Party',
+          abbreviation: 'ANTI-SOC',
+          from: '1906-12-12',
+          until: '1909-05-26',
+        },
+      ];
+    });
+
+    for (const party of ['Australia’s Voice', 'Australia‘s Voice', 'Australiaʼs Voice']) {
+      expectData(await runToolContract(searchMembersTool, { party }), {
+        rows: [{ phid: 'X1' }],
+        total: 1,
+      });
+    }
+    for (const party of ['Anti–Socialist Party', 'Anti—Socialist Party', 'Anti‑Socialist Party']) {
+      expectData(await runToolContract(searchMembersTool, { party }), {
+        rows: [{ phid: 'X2' }],
+        total: 1,
+      });
+    }
+    expectData(
+      await runToolContract(searchMembersTool, {
+        state: 'New  South  Wales',
+        electorate: 'OʼConnor',
+      }),
+      {
+        rows: [{ phid: 'X1' }],
+        total: 1,
+      },
+    );
+    expectData(
+      await runToolContract(searchMembersTool, {
+        state: 'New  South  Wales',
+        electorate: 'Eden–Monaro',
+      }),
+      {
+        rows: [{ phid: 'X2' }],
+        total: 1,
+      },
+    );
+    expectError(
+      await runToolContract(searchMembersTool, { party: 'Country  Liberal  Party' }),
+      JsonRpcErrorCode.ValidationError,
+      'ambiguous_party',
+      'Use a specific federal party listed in auparl_list_reference topic parties.',
+    );
+  });
+
+  it('validates and filters service_date across both surfaces including office_date > service_date, pagination, blank omission, and invalid_date', async () => {
+    const serviceDateDesc = searchMembersTool.input.shape.service_date.description ?? '';
+    expect(serviceDateDesc).toContain('2023-05-31');
+    expect(serviceDateDesc).toContain('Canberra date (YYYY-MM-DD');
+    expect(searchMembersTool.input.safeParse({ service_date: 'not-a-date' }).success).toBe(true);
+
+    /**
+     * Ada served in Senate (LIB, P46) on 2020-01-01, later held Minister for Education on 2023-01-01
+     * (office_date > service_date), and is currently sitting_now: true as House Independent.
+     */
+    expectData(
+      await runToolContract(searchMembersTool, {
+        name: 'Ada',
+        service_date: '2020-01-01',
+        house: 'senate',
+        party: 'LIB',
+        sitting_now: true,
+        office: 'Minister for Education',
+        office_date: '2023-01-01',
+      }),
+      {
+        rows: [
+          {
+            phid: 'A1',
+            party: 'Independent',
+            sitting_now: true,
+            ministries: [expect.objectContaining({ role: 'Minister', portfolio: 'Education' })],
+          },
+        ],
+        total: 1,
+        next_offset: null,
+      },
+    );
+
+    // Trimmed valid service_date works; blank service_date is treated as unset.
+    expectData(
+      await runToolContract(searchMembersTool, {
+        name: 'Ada',
+        service_date: ' 2023-05-31 ',
+        house: 'representatives',
+        party: 'LIB',
+      }),
+      { rows: [{ phid: 'A1', party: 'Independent' }], total: 1, next_offset: null },
+    );
+    expectData(await runToolContract(searchMembersTool, { name: 'McKay', service_date: '   ' }), {
+      rows: [{ phid: 'A1' }, { phid: 'B2' }],
+      total: 2,
+      next_offset: null,
+    });
+
+    // Empty result and offset past end produce notices on both surfaces.
+    expectData(await runToolContract(searchMembersTool, { service_date: '1950-01-01' }), {
+      rows: [],
+      total: 0,
+      next_offset: null,
+      notices: [expect.stringContaining('No parliamentarians matched')],
+    });
+    expectData(
+      await runToolContract(searchMembersTool, { service_date: '2023-05-31', offset: 5 }),
+      {
+        rows: [],
+        total: 2,
+        next_offset: null,
+        notices: [expect.stringContaining('Offset 5')],
+      },
+    );
+
+    // Pagination cap with service_date across >100 matching members.
+    await useMutatedCache('service-date-cap.json', (data) => {
+      for (const member of data.members) {
+        if (member.phid?.startsWith('X')) {
+          member.service = [
+            {
+              house: 'representatives',
+              electorate: 'Bay',
+              state: 'New South Wales',
+              from: '2022-05-21',
+              until: '2025-05-03',
+              parliaments: [47],
+            },
+          ];
+        }
+      }
+    });
+    const capped = await runToolContract(searchMembersTool, {
+      service_date: '2023-05-31',
+      limit: 120,
+    });
+    expectData(capped, {
+      total: 102,
+      next_offset: 100,
+      notices: [expect.stringContaining('limited to 100')],
+    });
+    expect(searchMembersTool.output.parse(capped.structuredContent).rows).toHaveLength(100);
+
+    // Invalid service_date returns typed invalid_date with verbatim recovery hint.
+    for (const service_date of ['not-a-date', '2023-02-29']) {
+      expectError(
+        await runToolContract(searchMembersTool, { service_date }),
+        JsonRpcErrorCode.ValidationError,
+        'invalid_date',
+        'Use a real calendar date in YYYY-MM-DD format.',
+      );
+    }
+    // office_date without office still fails office_date_without_office even when service_date is set.
+    expectError(
+      await runToolContract(searchMembersTool, {
+        service_date: '2023-05-31',
+        office_date: '2023-06-19',
+      }),
+      JsonRpcErrorCode.ValidationError,
+      'office_date_without_office',
+      'Supply office words along with the office date.',
     );
   });
 

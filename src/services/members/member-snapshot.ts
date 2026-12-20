@@ -57,8 +57,8 @@ function tokens(value: string): string[] {
   return fold(value).match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-function electorateKey(name: string): string {
-  return name.replace(/[\p{Pd}\s'’‘ʼ]/gu, '');
+function electorateKey(folded: string): string {
+  return folded.replace(/[-' ]/gu, '');
 }
 
 function covers(period: { from: string | null; until: string | null }, date: string): boolean {
@@ -351,7 +351,8 @@ export class MemberSnapshot {
       input.house !== undefined ||
       input.state !== undefined ||
       input.electorate !== undefined ||
-      input.parliament !== undefined;
+      input.parliament !== undefined ||
+      input.service_date !== undefined;
     const matchesService = (entry: Service) => {
       const entryElectorate = fold(entry.electorate);
       return (
@@ -360,7 +361,8 @@ export class MemberSnapshot {
         (electorate === undefined ||
           electorate === entryElectorate ||
           electorateAlias === electorateKey(entryElectorate)) &&
-        (input.parliament === undefined || entry.parliaments.includes(input.parliament))
+        (input.parliament === undefined || entry.parliaments.includes(input.parliament)) &&
+        (input.service_date === undefined || covers(entry, input.service_date))
       );
     };
     const index = this.references.parliaments.findIndex(
@@ -374,27 +376,51 @@ export class MemberSnapshot {
     }
     const bounds =
       parliament && parliamentBounds(parliament, this.references.parliaments[index + 1]);
-    const currentOnly = Boolean(input.sitting_now) && input.parliament === undefined;
-    const today = currentOnly && parties ? canberraDate.format(new Date()) : undefined;
+    const currentOnly =
+      Boolean(input.sitting_now) &&
+      input.parliament === undefined &&
+      input.service_date === undefined;
+    const partyDate =
+      input.service_date ?? (currentOnly && parties ? canberraDate.format(new Date()) : undefined);
+    const partyBounds = input.service_date === undefined ? bounds : undefined;
     const matchesOffice =
       office &&
       ((appointment: Appointment) => {
         if (input.office_date && !coversAppointment(appointment, input.office_date)) return false;
-        const words = tokens(`${appointment.role} ${appointment.portfolio ?? ''}`);
-        if (office.every((word) => words.includes(word))) return true;
+        const roleWords = tokens(appointment.role);
+        const portfolioWords = tokens(appointment.portfolio ?? '');
+        if (office.every((word) => roleWords.includes(word) || portfolioWords.includes(word))) {
+          return true;
+        }
         if (!appointment.preposition) return false;
-        const title = tokens(
-          `${appointment.role} ${appointment.preposition} ${appointment.portfolio ?? ''}`,
-        );
-        return (
-          title.length === office.length && title.every((word, index) => word === office[index])
-        );
+        const prepWords = tokens(appointment.preposition);
+        if (!prepWords.length || !portfolioWords.length) return false;
+        let rolePrefixLen = 0;
+        while (rolePrefixLen < office.length) {
+          const word = office[rolePrefixLen];
+          if (word === undefined || !roleWords.includes(word)) break;
+          rolePrefixLen++;
+        }
+        let portfolioSuffixStart = office.length;
+        while (portfolioSuffixStart > 0) {
+          const word = office[portfolioSuffixStart - 1];
+          if (word === undefined || !portfolioWords.includes(word)) break;
+          portfolioSuffixStart--;
+        }
+        const minIndex = Math.max(1, portfolioSuffixStart - prepWords.length);
+        const maxIndex = Math.min(rolePrefixLen, office.length - prepWords.length - 1);
+        for (let i = minIndex; i <= maxIndex; i++) {
+          if (prepWords.every((word, offset) => office[i + offset] === word)) {
+            return true;
+          }
+        }
+        return false;
       });
     const rows: MemberSearchRow[] = [];
     for (const member of this.#members) {
       if (names && !names.has(member)) continue;
       if (input.sitting_now !== undefined && input.sitting_now !== member.sitting_now) continue;
-      if (!needsService && !today) {
+      if (!needsService && !partyDate) {
         if (parties && !parties.has(fold(member.party))) continue;
       } else {
         const current = currentOnly
@@ -405,7 +431,7 @@ export class MemberSnapshot {
           !service.some(
             (entry) =>
               matchesService(entry) &&
-              (!parties || this.#matchesDatedParty(member, entry, parties, bounds, today)),
+              (!parties || this.#matchesDatedParty(member, entry, parties, partyBounds, partyDate)),
           )
         )
           continue;
@@ -428,18 +454,18 @@ export class MemberSnapshot {
     service: Service,
     parties: Set<string>,
     bounds: ReturnType<typeof parliamentBounds> | undefined,
-    today: string | undefined,
+    date: string | undefined,
   ): boolean {
     if (!service.from) return false;
     const start =
-      today ?? (bounds?.start && bounds.start > service.from ? bounds.start : service.from);
-    const until = today ?? service.until ?? member.until;
-    const inScope = (date: string) =>
-      date >= start &&
-      covers(service, date) &&
-      (!until || date <= until) &&
-      (!bounds?.endExclusive || date < bounds.endExclusive) &&
-      (date !== service.until || date !== bounds?.start || service.from === date);
+      date ?? (bounds?.start && bounds.start > service.from ? bounds.start : service.from);
+    const until = date ?? service.until ?? member.until;
+    const inScope = (candidate: string) =>
+      candidate >= start &&
+      covers(service, candidate) &&
+      (!until || candidate <= until) &&
+      (!bounds?.endExclusive || candidate < bounds.endExclusive) &&
+      (candidate !== service.until || candidate !== bounds?.start || service.from === candidate);
     if (!member.handbook_available) {
       return (
         inScope(start) &&
@@ -452,15 +478,14 @@ export class MemberSnapshot {
         )
       );
     }
-    const matchesAt = (date: string) =>
-      inScope(date) && parties.has(fold(effectiveParty(member, date)?.party));
+    const matchesAt = (candidate: string) =>
+      inScope(candidate) && parties.has(fold(effectiveParty(member, candidate)?.party));
     if (matchesAt(start)) return true;
-    if (today) return false;
+    if (date) return false;
     // A different affiliation can take precedence at a start or resume after an overlapping end.
     return member.party_service.some(
-      ({ from, until }) =>
-        (!!from && matchesAt(from)) ||
-        (!!until && until < '9999-12-31' && matchesAt(nextDay(until))),
+      ({ from, until: end }) =>
+        (!!from && matchesAt(from)) || (!!end && end < '9999-12-31' && matchesAt(nextDay(end))),
     );
   }
 

@@ -60,6 +60,10 @@ beforeAll(async () => {
             '<p>Additional speech 5.</p>',
             '<p>Housing initiative 5 on government education university community running.</p>',
           )
+          .replace(
+            '<p>Final statement.</p>',
+            "<p>Capacity Investment Scheme in 2022–23 and COVID‑19, don't forget O'Brien.</p>",
+          )
           .replaceAll('Additional speech', 'Housing initiative'),
       ),
   );
@@ -126,6 +130,103 @@ it('preserves existing query transformations while routing trailing-* prefixes t
     stem: '"housing"',
     clauses: [{ bare: '"housing"', bareExcluded: '', literal: '', literalExcluded: '"house"*' }],
   });
+  expect(compileSpeechQuery('"Capacity Investment Scheme"')).toEqual({
+    stem: '"Capacity Investment Scheme"',
+    clauses: [
+      {
+        bare: '',
+        bareExcluded: '',
+        literal: '"Capacity Investment Scheme"',
+        literalExcluded: '',
+      },
+    ],
+  });
+  expect(compileSpeechQuery('2022-23')).toEqual({
+    stem: '"2022-23"',
+    clauses: [{ bare: '"2022-23"', bareExcluded: '', literal: '', literalExcluded: '' }],
+  });
+  expect(compileSpeechQuery('COVID-19')).toEqual({
+    stem: '"COVID-19"',
+    clauses: [{ bare: '"COVID-19"', bareExcluded: '', literal: '', literalExcluded: '' }],
+  });
+  expect(compileSpeechQuery("don't")).toEqual({
+    stem: '"don\'t"',
+    clauses: [{ bare: '"don\'t"', bareExcluded: '', literal: '', literalExcluded: '' }],
+  });
+  expect(compileSpeechQuery("O'Brien")).toEqual({
+    stem: '"O\'Brien"',
+    clauses: [{ bare: '"O\'Brien"', bareExcluded: '', literal: '', literalExcluded: '' }],
+  });
+});
+
+it('normalizes curly quotes, Unicode dashes, typographic apostrophes, and repeated whitespace in speech queries', async () => {
+  expect(compileSpeechQuery('“Capacity Investment Scheme”')).toEqual(
+    compileSpeechQuery('"Capacity Investment Scheme"'),
+  );
+  expect(compileSpeechQuery('“Capacity   Investment\tScheme”')).toEqual(
+    compileSpeechQuery('"Capacity Investment Scheme"'),
+  );
+  for (const dashQuery of ['2022–23', '2022—23', '2022‑23', '2022‐23', '2022‒23']) {
+    expect(compileSpeechQuery(dashQuery), dashQuery).toEqual(compileSpeechQuery('2022-23'));
+  }
+  expect(compileSpeechQuery('COVID‑19')).toEqual(compileSpeechQuery('COVID-19'));
+  for (const apostropheQuery of ['don’t', 'don‘t', 'donʼt']) {
+    expect(compileSpeechQuery(apostropheQuery), apostropheQuery).toEqual(
+      compileSpeechQuery("don't"),
+    );
+  }
+  for (const nameQuery of ['O’Brien', 'O‘Brien', 'OʼBrien']) {
+    expect(compileSpeechQuery(nameQuery), nameQuery).toEqual(compileSpeechQuery("O'Brien"));
+  }
+  expect(compileSpeechQuery('“housing”   NOT   “rent”')).toEqual(
+    compileSpeechQuery('"housing" NOT "rent"'),
+  );
+  expect(compileSpeechQuery('“café”')).toEqual(compileSpeechQuery('"café"'));
+
+  // Negative cases remain rejected with the expected hints.
+  for (const leadingDash of ['–rent', '—rent', '‑rent', '–“rent”', 'housing –rent']) {
+    const result = await runToolContract(searchSpeechesTool, { query: leadingDash });
+    expect(result.isError, leadingDash).toBe(true);
+    expect(result.structuredContent, leadingDash).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ValidationError,
+        data: { reason: 'invalid_query', recovery: { hint: expect.stringContaining('NOT') } },
+      },
+    });
+  }
+  for (const invalid of [
+    '“Capacity Investment Scheme',
+    'Capacity Investment Scheme”',
+    '“   ”',
+    '2022–23*',
+    'COVID‑19*',
+    'don’t*',
+    'donʼt*',
+    'OʼBrien*',
+    'housing  NEAR  rent',
+  ]) {
+    const result = await runToolContract(searchSpeechesTool, { query: invalid });
+    expect(result.isError, invalid).toBe(true);
+    expect(result.structuredContent, invalid).toMatchObject({
+      error: { code: JsonRpcErrorCode.ValidationError, data: { reason: 'invalid_query' } },
+    });
+  }
+
+  // Real SQLite FTS5 round-trips verify curly quotes, dashes, and U+02BC match indexed speeches.
+  for (const query of [
+    '“Capacity Investment Scheme”',
+    '2022–23',
+    '2022-23',
+    'COVID‑19',
+    'COVID-19',
+    'don’t',
+    'donʼt',
+    'OʼBrien',
+  ]) {
+    const res = await search({ query, from: lateHouse, until: lateHouse });
+    expect(res.total, query).toBe(1);
+    expect(res.rows[0]?.id, query).toBe(`representatives/${lateHouse}.2.1`);
+  }
 });
 
 it('preserves unquoted stemming, prefix operators, and relevance ties across date plans', async () => {
@@ -416,6 +517,9 @@ it('scans worst-case queries and heading/bill filters in linear time without reg
       `${'a '.repeat(n / 2)}`,
       `${'a\n'.repeat(n / 2)}`,
       `${'a\r\n'.repeat(n / 2)}`,
+      `${'§1 x'.repeat(n / 4)}\ny`,
+      `${'  \r\n'.repeat(n / 4)}`,
+      `${'–—’‘“”\u2011 '.repeat(Math.floor(n / 8))}`,
     ];
     const filterCases = [
       `${'a_'.repeat(n / 2)}*`,
