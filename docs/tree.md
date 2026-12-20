@@ -1,6 +1,6 @@
 # australia-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-07 16:13:27
+Generated on: 2026-12-20 18:42:57
 
 ```text
 australia-parliament-mcp-server/
@@ -234,6 +234,7 @@ australia-parliament-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
