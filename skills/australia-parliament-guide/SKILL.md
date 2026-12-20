@@ -4,7 +4,7 @@ description: Use auparl_* to trace what an Australian federal parliamentarian sa
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.3"
+  version: "1.4"
 ---
 
 ## Scope
@@ -43,4 +43,4 @@ On a known date, use `auparl_get_sitting` to find division IDs even without the 
 
 ### Check who held office on a date
 
-Use `auparl_search_members` with the published appointment title or role and portfolio words, plus the Canberra date to find matching ministry and shadow ministry appointments. Confirm which kind of appointment matched and inspect the dated record in `auparl_get_member`. The appointment date constrains the office, while house, seat and parliament selectors constrain parliamentary service. For a question requiring both on a specific day, verify both intervals. A parliament filter uses service from one election to the next, with opening dates where election dates are unavailable. For a historical party question, check the dated affiliation in the member history rather than reading it from a member card.
+Use `auparl_search_members` with a published appointment title, a partial title using the appointment's connector (such as `Minister for Health`), or complete role and portfolio words, plus `office_date` (Canberra date) to find matching ministry and shadow ministry appointments. Confirm which kind of appointment matched and inspect the dated record in `auparl_get_member`. Use `service_date` (Canberra date, e.g. a division date) to find who held a seat, house, parliament and dated party affiliation on a specific day without pulling an entire parliament (transition days return both outgoing and incoming holders, and cards still show the latest party). The appointment date constrains the office, while `service_date`, house, seat and parliament selectors constrain parliamentary service; combine `office`/`office_date` and `service_date` independently when a question requires both. A parliament filter without `service_date` uses service from one election to the next, with opening dates where election dates are unavailable. For a historical party question without `service_date`, check the dated affiliation in `auparl_get_member` rather than reading it from a member card.
