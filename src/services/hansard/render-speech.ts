@@ -28,68 +28,70 @@ function emphasisOpener(node: Element): EmphasisOpener | null {
   return italic && bold ? '***' : bold ? '**' : '*';
 }
 
-function wrapEmphasis(opener: EmphasisOpener, markdown: string): string {
+const htmlEmphasis = {
+  '*': ['<em>', '</em>'],
+  '**': ['<strong>', '</strong>'],
+  '***': ['<strong><em>', '</em></strong>'],
+} as const;
+
+type Run = { opener: EmphasisOpener | null; markdown: string };
+
+function wrapEmphasis(run: Run, previous?: Run, next?: Run): string {
+  const { opener, markdown } = run;
+  if (!opener) return markdown;
   const trimmedStart = markdown.trimStart();
   if (!trimmedStart) return markdown;
   const beforeLen = markdown.length - trimmedStart.length;
   const value = trimmedStart.trimEnd();
   const afterStart = beforeLen + value.length;
-  return `${markdown.slice(0, beforeLen)}${opener}${value}${opener}${markdown.slice(afterStart)}`;
-}
 
-/** True only for empty inline tags that render no text and bypass no structural validation. */
-function isEmptyInline(node: Node): boolean {
-  if (typeof node === 'string') return false;
-  if (!inlineTags.has(node.tag)) return false;
-  return node.children.every((child) =>
-    typeof child === 'string' ? child.length === 0 : isEmptyInline(child),
-  );
+  /**
+   * CommonMark permits punctuation or symbols at a delimiter's inner edge only when
+   * its outer neighbour is whitespace, punctuation or a boundary. An adjacent styled
+   * run always contributes whitespace or markup. Inspect up to two UTF-16 units at
+   * the trailing edge to include supplementary code points.
+   */
+  const blockedOpen =
+    beforeLen === 0 &&
+    !previous?.opener &&
+    /[^\s\p{P}\p{S}]$/u.test(previous?.markdown.slice(-2) ?? '') &&
+    /^[\p{P}\p{S}]/u.test(value);
+  const blockedClose =
+    afterStart === markdown.length &&
+    !next?.opener &&
+    /^[^\s\p{P}\p{S}]/u.test(next?.markdown ?? '') &&
+    /[\p{P}\p{S}]$/u.test(value.slice(-2));
+  const [open, close] = blockedOpen || blockedClose ? htmlEmphasis[opener] : [opener, opener];
+  return `${markdown.slice(0, beforeLen)}${open}${value}${close}${markdown.slice(afterStart)}`;
 }
 
 function renderNodes(nodes: Node[]): Rendered {
-  const markdownParts: string[] = [];
+  const runs: Run[] = [];
   const textParts: string[] = [];
-  let index = 0;
-  while (index < nodes.length) {
-    const node = nodes[index];
-    if (node === undefined) break;
-    if (typeof node === 'string') {
-      markdownParts.push(escapeMarkdown(node));
-      textParts.push(node);
-      index++;
-      continue;
+
+  function append(node: Node) {
+    const opener = typeof node === 'string' ? null : emphasisOpener(node);
+    const part =
+      typeof node === 'string'
+        ? { text: node, markdown: escapeMarkdown(node) }
+        : opener
+          ? renderNodes(node.children)
+          : renderElement(node);
+    if (!part) {
+      // Transparent wrappers share the surrounding run and its neighbours.
+      if (typeof node !== 'string') node.children.forEach(append);
+      return;
     }
-    const opener = emphasisOpener(node);
-    if (!opener) {
-      const rendered = renderElement(node);
-      markdownParts.push(rendered.markdown);
-      textParts.push(rendered.text);
-      index++;
-      continue;
-    }
-    const runMarkdown: string[] = [];
-    const runText: string[] = [];
-    while (index < nodes.length) {
-      const current = nodes[index];
-      if (current === undefined || typeof current === 'string') break;
-      if (emphasisOpener(current) === opener) {
-        const inner = renderNodes(current.children);
-        runMarkdown.push(inner.markdown);
-        runText.push(inner.text);
-        index++;
-        continue;
-      }
-      if (isEmptyInline(current)) {
-        index++;
-        continue;
-      }
-      break;
-    }
-    textParts.push(runText.join(''));
-    markdownParts.push(wrapEmphasis(opener, runMarkdown.join('')));
+    textParts.push(part.text);
+    if (!part.markdown) return;
+    const previous = runs.at(-1);
+    if (previous?.opener === opener) previous.markdown += part.markdown;
+    else runs.push({ opener, markdown: part.markdown });
   }
+
+  nodes.forEach(append);
   return {
-    markdown: markdownParts.join(''),
+    markdown: runs.map((run, i) => wrapEmphasis(run, runs[i - 1], runs[i + 1])).join(''),
     text: textParts.join(''),
   };
 }
@@ -214,7 +216,7 @@ function tableText(node: Element): string {
         ? child
         : tableTags.has(child.tag)
           ? tableText(child)
-          : renderElement(child).text,
+          : renderNodes([child]).text,
     )
     .join('');
   if (node.tag === 'td' || node.tag === 'th') return `${row.trim()}\t`;
@@ -222,7 +224,8 @@ function tableText(node: Element): string {
   return row;
 }
 
-function renderElement(node: Element): Rendered {
+/** Null means the element contributes only its children, with no Markdown of its own. */
+function renderElement(node: Element): Rendered | null {
   const { tag, attributes, children } = node;
   if (tag === 'table') {
     const text = tableText(node).trim();
@@ -234,24 +237,19 @@ function renderElement(node: Element): Rendered {
   if (tag === 'dl') return definitionList(node);
   if (tag === 'br') return { text: '\n', markdown: '  \n' };
 
-  const { markdown, text } = renderNodes(children);
   // The archive sometimes turns an angle-bracketed website address into an XML tag.
   if (/^www\.(?:[a-z0-9-]+\.)+[a-z]{2,}$/iu.test(tag)) {
+    const { markdown, text } = renderNodes(children);
     return { text: tag + text, markdown: escapeMarkdown(tag) + markdown };
   }
+  const href = tag === 'a' ? sourceLink(attributes.href) : null;
+  if (!href && tag !== 'p' && tag !== 'blockquote' && tag !== 'sup' && tag !== 'sub') return null;
+  const { markdown, text } = renderNodes(children);
   if (!text.trim()) return { markdown, text };
   if (tag === 'p' || tag === 'blockquote')
     return { text: `\n\n${text.trim()}\n\n`, markdown: `\n\n${markdown.trim()}\n\n` };
-  if (tag === 'a') {
-    const href = sourceLink(attributes.href);
-    if (!href) return { markdown, text };
-    return { text, markdown: `[${markdown}](<${href}>)` };
-  }
-  if (tag === 'sup' || tag === 'sub')
-    return { text, markdown: `<${tag}>${htmlText(text)}</${tag}>` };
-  const opener = emphasisOpener(node);
-  if (!opener) return { markdown, text };
-  return { text, markdown: wrapEmphasis(opener, markdown) };
+  if (href) return { text, markdown: `[${markdown}](<${href}>)` };
+  return { text, markdown: `<${tag}>${htmlText(text)}</${tag}>` };
 }
 
 /** Renders source prose and records block boundaries for formatted excerpts. */
@@ -261,7 +259,7 @@ export function renderSpeech(nodes: Node[]): SpeechText {
   let final_paragraph: string | null = null;
   const spans: TextSpan[] = [];
   for (const node of nodes) {
-    const part = typeof node === 'string' ? renderNodes([node]) : renderElement(node);
+    const part = renderNodes([node]);
     const plain = part.text.trim();
     if (!plain) continue;
     if (spans.length > 0) {

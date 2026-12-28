@@ -3,6 +3,7 @@ import { statfs } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it, vi } from 'vitest';
+import { getSittingTool } from '@/mcp-server/tools/definitions/get-sitting.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { getMembersService } from '@/services/members/members-service.js';
 import { initMirrorService } from '@/services/mirror/mirror-service.js';
@@ -377,6 +378,37 @@ describe('Hansard mirror lifecycle', () => {
     }
   });
 
+  it('replaces generation 1 emphasis in stored speeches and both sitting outputs', async () => {
+    const archive = await setupArchive();
+    const store = createSittingStore(archive.path);
+    try {
+      const xml = sittingXml(earlyHouse).replace('Opening paragraph.', 'Blackadder<i>, </i>when');
+      archive.routes.set(earlyFile, () => new Response(xml));
+      await archive.mirror.runSync({ mode: 'init' });
+      const db = await store.raw();
+      const corrected = 'Blackadder<em>,</em> when';
+      const original = 'Blackadder*,* when';
+      db.prepare(
+        'UPDATE sittings SET document = replace(document, ?, ?), parser_version = 1 WHERE id = ?',
+      ).run(corrected, original, `representatives/${earlyHouse}`);
+      expect((await archive.mirror.lookup(earlyKey))?.speeches[1]?.markdown).toContain(original);
+      await archive.mirror.runSync({ mode: 'refresh' });
+      const result = await runToolContract(getSittingTool, {
+        speech_id: `representatives/${earlyHouse}.1.3`,
+        outline: 'none',
+        include_text: true,
+        limit: 1,
+      });
+      expect(result.structuredContent).toMatchObject({
+        texts: [{ markdown: expect.stringContaining(corrected) }],
+      });
+      expect(result.content[0]).toMatchObject({ text: expect.stringContaining(corrected) });
+    } finally {
+      await store.close();
+      await archive.close();
+    }
+  });
+
   it('re-parses stale parser_version rows without If-None-Match on refresh and init, then makes zero XML requests', async () => {
     const archive = await setupArchive();
     const store = createSittingStore(archive.path);
@@ -404,7 +436,7 @@ describe('Hansard mirror lifecycle', () => {
         )
         .get(`representatives/${earlyHouse}`);
       if (!storedEarly) throw new Error('Missing stored early sitting');
-      expect(storedEarly.parser_version).toBe(1);
+      expect(storedEarly.parser_version).toBe(2);
       const dirtyDoc = storedEarly.document.replace(
         'Appropriation Bill (No. 3) 2006-2007',
         'Appropriation Bill (No\\n. 3) 2006-2007',
@@ -430,9 +462,9 @@ describe('Hansard mirror lifecycle', () => {
       expect(refreshedEarly?.bills[0]?.title).toBe('Appropriation Bill (No. 3) 2006-2007');
       expect(refreshedEarly?.venue_known).toBe(true);
       expect(db.prepare('SELECT id, parser_version FROM sittings ORDER BY id').all()).toEqual([
-        { id: `representatives/${earlyHouse}`, parser_version: 1 },
-        { id: `representatives/${lateHouse}`, parser_version: 1 },
-        { id: `senate/${senateDay}`, parser_version: 1 },
+        { id: `representatives/${earlyHouse}`, parser_version: 2 },
+        { id: `representatives/${lateHouse}`, parser_version: 2 },
+        { id: `senate/${senateDay}`, parser_version: 2 },
       ]);
 
       // Follow-up refresh makes zero .xml requests once every row reaches PARSER_VERSION.
@@ -449,7 +481,7 @@ describe('Hansard mirror lifecycle', () => {
       ]);
       expect(
         db.prepare('SELECT parser_version FROM sittings WHERE id = ?').get(`senate/${senateDay}`),
-      ).toEqual({ parser_version: 1 });
+      ).toEqual({ parser_version: 2 });
     } finally {
       await store.close();
       await archive.close();
@@ -498,7 +530,7 @@ describe('Hansard mirror lifecycle', () => {
       });
       expect((await mirror.lookup(earlyKey))?.speeches[2]?.venue).toBe('federation_chamber');
 
-      // 3) Unresolved origxml on a stale-parser House day demotes venue_known 1 -> 0 and stamps parser_version = 1.
+      // 3) Unresolved origxml on a stale-parser House day demotes venue_known 1 -> 0 and stamps the current generation.
       routes.set(
         `${originalHouse}${earlyHouse}.xml`,
         () => new Response(originalXml(earlyHouse).replace('statements', 'Unrelated business')),
@@ -507,7 +539,7 @@ describe('Hansard mirror lifecycle', () => {
       expect(rowState.get(earlyId)).toEqual({
         venue_known: 0,
         failure: 'original_unresolved_venue',
-        parser_version: 1,
+        parser_version: 2,
       });
       expect(await mirror.lookup(earlyKey)).toMatchObject({ venue_known: false });
 
@@ -517,7 +549,7 @@ describe('Hansard mirror lifecycle', () => {
       expect(rowState.get(earlyId)).toEqual({
         venue_known: 1,
         failure: null,
-        parser_version: 1,
+        parser_version: 2,
       });
       requests.length = 0;
       await mirror.runSync({ mode: 'refresh' });

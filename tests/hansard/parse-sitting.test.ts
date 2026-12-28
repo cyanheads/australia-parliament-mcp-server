@@ -1028,7 +1028,7 @@ describe('parseSitting', () => {
     });
   });
 
-  describe('adjacent inline emphasis coalescing (#60)', () => {
+  describe('inline emphasis runs and CommonMark boundaries', () => {
     const renderBlock = (innerXml: string, dayDate = '2023-02-06') => {
       const prefix = `uk.org.publicwhip/debate/${dayDate}`;
       const xml = `<debates date="${dayDate}" proof="0" url="https://www.aph.gov.au/hansard/example">
@@ -1037,6 +1037,23 @@ describe('parseSitting', () => {
       </debates>`;
       return parseSitting({ house: 'representatives', date: dayDate }, xml).speeches[0];
     };
+
+    it.each([
+      ['Blackadder<i>, </i>when', 'Blackadder<em>,</em> when', 'Blackadder, when'],
+      ['SBS<i>. (Time expired)</i>', 'SBS<em>. (Time expired)</em>', 'SBS. (Time expired)'],
+      ['<i>word!</i>then', '<em>word!</em>then', 'word!then'],
+      ['é<b>—</b> next', 'é<strong>—</strong> next', 'é— next'],
+      ['<b font-style="italic">£</b>20', '<strong><em>£</em></strong>20', '£20'],
+      ['a<span><inline><i>,</i><i> &amp; b</i></inline></span>', 'a<em>, \\& b</em>', 'a, & b'],
+      ['<span><i>!</i></span><span/><inline>word</inline>', '<em>!</em>word', '!word'],
+      ['a<i> , </i>b', 'a *,* b', 'a , b'],
+      ['é<i>text</i>é', 'é*text*é', 'étexté'],
+      ['—<i>,</i>!', '—*,*!', '—,!'],
+      ['<i>!</i><br/>word', '*!*  \nword', '!\nword'],
+      [`a<i><a href="${billUrl}">read</a></i>b`, `a<em>[read](<${billUrl}>)</em>b`, 'areadb'],
+    ])('renders emphasis against its Markdown neighbours in %s', (xml, markdown, text) => {
+      expect(renderBlock(`<p>${xml}</p>`)).toMatchObject({ markdown, text });
+    });
 
     it('coalesces real OpenAustralia split-emphasis shapes without colliding asterisks and preserves text verbatim', () => {
       const s2023 = renderBlock(
