@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-28 · ⚠️ Breaking
+
+Find sitting MPs by postcode, check seats and parties on a given date, and compare recorded votes with a party majority. Ambiguous archive names now require a member ID.
+
 ## [0.3.3](changelog/0.3.x/0.3.3.md) — 2026-12-20
 
 Add historical service_date filtering and empty-result guidance notices, refresh stale mirror rows on parser upgrades, fix partial office titles, inline emphasis coalescing, and punctuation normalization, and adopt mcp-ts-core 0.13.27.
