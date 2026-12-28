@@ -1,6 +1,6 @@
 # australia-parliament-mcp-server - Directory Structure
 
-Generated on: 2026-12-20 18:42:57
+Generated on: 2026-12-28 13:51:31
 
 ```text
 australia-parliament-mcp-server/
@@ -135,7 +135,6 @@ australia-parliament-mcp-server/
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
 │   ├── pack-mcpb.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -163,13 +162,15 @@ australia-parliament-mcp-server/
 │   │   │   ├── venue.ts
 │   │   │   └── xml.ts
 │   │   ├── members/
+│   │   │   ├── daily-snapshot.ts
 │   │   │   ├── handbook.ts
 │   │   │   ├── historical-crosswalk.ts
 │   │   │   ├── member-snapshot.ts
 │   │   │   ├── member-types.ts
 │   │   │   ├── members-service.ts
 │   │   │   ├── open-australia.ts
-│   │   │   └── parliament-bounds.ts
+│   │   │   ├── parliament-bounds.ts
+│   │   │   └── postcodes.ts
 │   │   ├── mirror/
 │   │   │   ├── literal-index-worker.ts
 │   │   │   ├── literal-index.ts
@@ -183,6 +184,7 @@ australia-parliament-mcp-server/
 │   │   │   ├── speech-query.ts
 │   │   │   ├── speech-search-plan.ts
 │   │   │   └── sync-sittings.ts
+│   │   ├── canberra-date.ts
 │   │   ├── mirror-lifecycle.ts
 │   │   ├── proceedings.ts
 │   │   └── source-http.ts
@@ -198,14 +200,18 @@ australia-parliament-mcp-server/
 │   ├── members/
 │   │   ├── member-snapshot.test.ts
 │   │   ├── member-source-joins.test.ts
-│   │   └── member-tools.test.ts
+│   │   ├── member-tools.test.ts
+│   │   └── postcodes.test.ts
 │   ├── mirror/
 │   │   ├── archive-coverage.test.ts
+│   │   ├── archive-names.test.ts
 │   │   ├── archive-setup.ts
 │   │   ├── browse-plan.test.ts
+│   │   ├── division-votes.test.ts
 │   │   ├── lifecycle-command.test.ts
 │   │   ├── literal-index.test.ts
 │   │   ├── mirror-lifecycle.test.ts
+│   │   ├── mirror-read-process.test.ts
 │   │   ├── search-contracts.test.ts
 │   │   └── speech-search.test.ts
 │   ├── packaging/

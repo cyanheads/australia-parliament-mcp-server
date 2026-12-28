@@ -6,7 +6,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.3.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/australia-parliament-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/australia-parliament-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/australia-parliament-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.3.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/australia-parliament-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/australia-parliament-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/australia-parliament-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -36,9 +36,9 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 |:---|:---|
 | `auparl_search_speeches` | Search speeches across sitting days by text, speaker, party, bill, heading, or date (mirror only) |
 | `auparl_get_sitting` | Read a sitting day's outline of headings, speeches, divisions, and bill tags, with a page of complete speeches |
-| `auparl_search_divisions` | Search divisions by date, bill, or heading, with one member's vote in each (mirror only) |
+| `auparl_search_divisions` | Search divisions by date, bill, or heading and compare a member’s votes with a party majority (mirror only) |
 | `auparl_get_division` | Read a division's named ayes, noes, and pairs with party tallies |
-| `auparl_search_members` | Find current and former federal parliamentarians by service, party, name, or ministerial and shadow appointments |
+| `auparl_search_members` | Find current MPs by postcode or search federal parliamentarians by name, service, party, or ministerial and shadow appointments |
 | `auparl_get_member` | Read the service, party, office, ministry, and seat histories of up to 25 parliamentarians |
 | `auparl_list_reference` | Look up sitting dates, source coverage, accepted values, search syntax, and ID formats |
 
@@ -48,7 +48,7 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 
 - `query` accepts stemmed words, quoted words or phrases and trailing-`*` prefixes for unstemmed matches (including under `NOT`), uppercase `AND`, binary `NOT`, and uppercase `OR` (lowest precedence; `NEAR` and `-term` are rejected); pasted typographic quotes, apostrophes, dashes and repeated spaces normalize to ASCII. Omit `query` to browse by filters: `house`, `from` / `until`, `speaker` (name, PHID, or prefixed OpenAustralia ID), `party` (as of the sitting date), `venue`, `heading` (whole words or trailing-`*` prefixes), `bill` (ParlInfo ID or whole title words / trailing-`*` prefixes), `talk_type`. Set `query_scope: "text"` (requires `query`) to match `query` and `NOT` exclusions against spoken speech body only rather than `all` (text, headings, and speaker name), keeping `heading` and `speaker` filters independent. Interjections are left out unless `talk_type` asks for them
 - Each row holds a verbatim excerpt marked by `excerpt` (`match` or `opening`), `cut_start`, and `cut_end`, or the whole speech with `include_full_text: true`. `order` is `newest` (default) or `relevance`, which needs a `query`
-- Up to 100 rows per page (default 25) with an exact `total` and `next_offset`. A speaker name that matches several people fails as `ambiguous_member` with the candidates
+- Up to 100 rows per page (default 25) with an exact `total` and `next_offset`
 
 ---
 
@@ -62,25 +62,26 @@ Australian federal Hansard and recorded votes (divisions) from 7 February 2006, 
 
 ### `auparl_search_divisions` <sub>tool</sub>
 
-- Filters: `house`, `from` / `until`, `bill` (ParlInfo ID or whole title words / trailing-`*` prefixes), `heading` (whole words or trailing-`*` prefixes). Newest first, up to 100 rows per page (default 25) with an exact `total` and `next_offset`
-- `member` (name, PHID, or prefixed OpenAustralia ID) adds `member_vote` to each row: `aye`, `no`, `paired`, `did_not_vote`, `not_a_member`, or null when the service history can't settle it. Add `vote: ["aye", "no"]` for the member’s recorded votes or include `"paired"` for pairings. A name that matches several people fails as `ambiguous_member`
-- Rows carry the reported counts and `party_tallies`; pass a row's `id` as `division_id` to `auparl_get_division` for the named voters
+- Filters: `house`, `from` / `until`, `bill` (ParlInfo ID or whole title words / trailing-`*` prefixes), `heading` (whole words or trailing-`*` prefixes). Newest first, up to 100 rows per page (default 25) with an exact `total` and `next_offset`. Pass a result’s `id` to `auparl_get_division` as `division_id` for the named lists
+- A resolved `member` (name, PHID, or prefixed OpenAustralia ID) adds `member_vote` to each row without filtering it. With `member`, use `vote: ["aye", "no"]` for recorded votes or add `"paired"` for pairings. Other statuses are `did_not_vote`, `not_a_member`, or null if service is uncertain
+- `party_vote: "with"` or `"against"` requires `member` and compares their aye or no with the strict majority of other named aye/no voters in their party that day. Set `majority_party` with `party_vote` to compare against another party
 
 ---
 
 ### `auparl_get_division` <sub>tool</sub>
 
 - Select by `house`, `date`, and `number`, or by `division_id` alone
-- Named `ayes`, `noes`, and `pairs` (a pair has no side), each voter with PHID, OpenAustralia IDs, and party on the day. Set `include_voters: false` for a compact view with counts, `party_tallies`, headings, `bills`, and `preceding_question` / `preceding_speech_id` (empty `ayes`/`noes`/`pairs`, `voters_included: false`, and an omission notice; `voters_included` is omitted when `include_voters` is `true`, and the notice is omitted when `found` is `false`). `party_tallies` count the listed voters and sit beside the reported `aye_count`, `no_count`, and teller counts; `preceding_question` quotes the closing paragraph of the speech before the vote
+- Named `ayes`, `noes`, and `pairs` include IDs, party, `state` and House `electorate` on the sitting date where known. Senators have null electorates. `party_tallies` count listed ayes and noes separately from reported `aye_count`, `no_count` and teller counts. Pairs have no side
+- Set `include_voters: false` for counts, tallies, headings, `bills` and `preceding_question` (the previous speech’s closing paragraph) with `preceding_speech_id`. A found division then has empty voter lists, `voters_included: false` and an omission notice
 - `found: false` lists the day's `division_numbers`, or gives `before` / `after` for a non-sitting date
 
 ---
 
 ### `auparl_search_members` <sub>tool</sub>
 
-- Search by `name` (complete words in any order, including preferred names), `house`, `party`, `state`, `electorate`, `parliament`, `service_date` (Canberra date `YYYY-MM-DD` covered by parliamentary service, evaluating seat, house, parliament and dated party on that day), or `sitting_now`. With `service_date` or dated service filters, party membership is checked against dated affiliation; cards display the latest party. Labor, Liberal, Greens and Nationals resolve to their modern parties. The reference topics list accepted parties, states, electorates and parliaments. Typographic apostrophes, dashes, repeated spaces, dotted state abbreviations and electorate punctuation variants are accepted. A Country Liberal Party query returns `ambiguous_party` because federal party-room records cannot establish CLP membership.
-- `office` accepts a published appointment title, a partial title with its connector (such as `Minister for Health`), or complete words from the role and portfolio. Add `office_date` to find who held it on a Canberra calendar date. For example, `{"office":"Minister for Health","office_date":"2023-06-19"}` returns the officeholders with their matching appointment records. Pages contain up to 100 members (default 25) with an exact `total` and `next_offset`.
-- Rows carry the `phid` and `person_id` that `auparl_get_member` takes, as do the `speaker` and `member` filters of the two search tools
+- Search by `name`, `house`, `party`, `state`, `electorate`, `parliament`, `service_date` (Canberra `YYYY-MM-DD`), or `sitting_now`. With `service_date`, read `on_date` for the matching seat, service dates and dated affiliation. Top-level party, electorate and state always describe the latest records
+- `postcode` takes four digits as text (e.g. `"0800"`) and finds sitting House members across all mapped seats. A street address decides split postcodes. Omit `service_date`, `parliament`, `house: "senate"` and `sitting_now: false`
+- `office` accepts full or partial titles such as `Minister for Health` or complete role and portfolio words. Add `office_date` to match appointments and ministry associations on that day. A notice flags unconfirmed associations. Pages contain up to 100 members (default 25) with an exact `total` and `next_offset`
 
 ---
 
@@ -103,8 +104,12 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 Parliament-specific:
 
 - Hansard and vote lists come from the [OpenAustralia bulk archive](https://data.openaustralia.org.au/), member histories from the [Parliamentary Handbook OData API](https://handbookapi.aph.gov.au/api/), and seat terms from [OpenAustralia's membership files](https://data.openaustralia.org.au/members/). None needs a key
-- Optional SQLite mirror with FTS5 search (`AUPARL_MIRROR_ENABLED`, `AUPARL_MIRROR_PATH`), imported out of band with `mirror init` and refreshed daily at 03:15 UTC by an HTTP server. Without it, the two search tools are not registered
+- Optional SQLite mirror with FTS5 search (`AUPARL_MIRROR_ENABLED`, `AUPARL_MIRROR_PATH`), imported out of band with `mirror init` and refreshed daily at 03:15 UTC by an HTTP server. Without it, the speech and division searches are not registered
+- Speech and division searches share two workers with member activity lookups. Up to eight reads wait in arrival order for up to 10 seconds of the 30-second read deadline. Retry `mirror_busy` after a short wait. Member lookups return `activity: null` and a notice when busy or timed out
 - Speech and division IDs are house-qualified (`representatives/2026-11-26.3.3`). Member IDs are bare PHIDs or OpenAustralia `person/` IDs (every term), `member/` or `lord/` IDs (one seat term, which narrows a search to that term)
+- Name searches try complete words in any order, including preferred names, then joined spellings (`HansonYoung`), then retry without common titles. Speech and division searches exclude people known to have left before 7 February 2006. Exact IDs and member searches bypass this restriction. If several people match or a fallback would replace a closer historical match, `ambiguous_member` asks for a `phid` or `person_id`. Check `auparl_search_members` for historical IDs
+- Party comparisons count each other person once. Pairs, ties and missing majorities match neither side. Independents and unknown affiliations never form comparison groups. Free votes count, so a difference alone cannot establish a breach of party instructions
+- `auparl_list_reference` lists parties, states, electorates and parliaments. Labor, Liberal, Greens and Nationals resolve to their modern parties. Country Liberal Party returns `ambiguous_party` because federal party-room records cannot establish CLP membership
 - Dates are Canberra calendar days. The archive usually posts a sitting the next morning, and proof Hansard or a later reparse can change text and shift positional IDs
 - Coverage is federal House and Senate proceedings, the Federation Chamber (formerly the Main Committee) included. Some House days can't be split by venue: their `venue` is null and venue filters skip them. Bill text and progress, pre-2006 Hansard, committees and Estimates, questions on notice, and petition text are out of scope
 
@@ -112,6 +117,7 @@ Agent-friendly output:
 
 - Provenance: every result carries `attribution` (sources, licenses, XML conversion); Hansard results add the ParlInfo day `url` and a `proof` flag, and excerpts mark their cuts with `cut_start` / `cut_end`
 - Recoverable misses: `found: false` returns the nearest sitting dates, the day's `division_numbers`, or the current outline, and `notices` explain coverage gaps, cached copies, and paging
+- Every speech and division search page includes `indexed_through` for both houses, regardless of filters. A null date means no sitting loaded for that house. Check `coverage` for earlier gaps. Notices date retained copies of live sittings, member records and postcode data independently
 - Dated attribution: speakers and voters resolve to PHIDs and OpenAustralia IDs with their party on the sitting date; an affiliation that can't be established stays null, in its own tally row
 - Batch lookups: `auparl_get_member` returns a `found` row per input ID and hands back the overflow in `deferred_ids`
 
@@ -172,7 +178,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install**:
 
@@ -223,6 +229,8 @@ Then give the server the same two variables: an `env` entry in the client config
 
 On startup, a mirror-enabled server indexes the locally stored words for quoted and prefix searches. An interrupted build resumes at the next startup. Allow about 550 MiB of additional space for an existing mirror through November 2026. Searches remain available while it builds.
 
+After a parser upgrade, the next `mirror refresh` fetches and reparses older sittings even if their source files have not changed. Allow time for a full archive pass.
+
 For Docker, mount a persistent volume the container's `bun` user can write, and use the same volume and path for the import and the server:
 
 ```sh
@@ -242,7 +250,7 @@ docker run --rm -p 127.0.0.1:3010:3010 --mount source=auparl-data,target=/usr/sr
 | `src/index.ts` | `createApp()` entry point: tool registration, the mirror gate on the two search tools, and the `mirror` CLI. |
 | `src/mcp-server/tools` | Tool definitions (`*.tool.ts`), plus the shared sitting selector, paging fields, and attribution. |
 | `src/services/hansard` | OpenAustralia day files: fetch, XML parsing, the House venue split, and Markdown rendering. |
-| `src/services/members` | Handbook snapshot, OpenAustralia seat terms, and the identity crosswalk between them. |
+| `src/services/members` | Handbook snapshot, OpenAustralia seat terms and identity crosswalk, plus a separate daily map loaded only for postcode searches. |
 | `src/services/mirror` | SQLite mirror: import, FTS5 index, and the search queries. |
 | `src/services/mirror-lifecycle.ts` | Mirror settings, the `mirror init` / `refresh` / `verify` commands, and the daily HTTP refresh. |
 | `tests/` | Unit and integration tests, mirroring the `src/` structure. |
@@ -270,3 +278,5 @@ bun run test
 This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details.
 
 That license covers the server code. Hansard and other parliamentary material in results is Commonwealth of Australia material: the [Parliament of Australia copyright notice](https://www.aph.gov.au/Help/Disclaimer_Privacy_Copyright) specifies CC BY-NC-ND 4.0, and [OpenAustralia's licensing notice](https://www.openaustralia.org.au/api/) cites CC BY-NC-ND 3.0 for parliamentary material and CC BY-SA 2.5 for its own member lists. The Handbook API's service document states no separate license. Each result's `attribution` field names its sources and licenses.
+
+Postcode lookups use [OpenAustralia’s electorate map](https://raw.githubusercontent.com/openaustralia/openaustralia-parser/main/data/postcodes.csv). [Australian Electoral Commission](https://www.aec.gov.au/footer/Copyright.htm) © Commonwealth of Australia 2017 (CC BY 4.0).
