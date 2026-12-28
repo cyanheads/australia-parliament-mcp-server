@@ -8,6 +8,7 @@ import {
   presidingOffices,
 } from '../../../services/members/member-types.js';
 import { getMembersService } from '../../../services/members/members-service.js';
+import { houseDates } from '../../../services/mirror/mirror-page.js';
 import { getMirrorService } from '../../../services/mirror/mirror-service.js';
 import { hansardCoverageNotice, hansardLatestListedNotice } from '../sitting-selector.js';
 import {
@@ -84,13 +85,6 @@ const vocabulary = {
     },
   ],
 };
-const houseDates = z.object({
-  representatives: z.iso
-    .date()
-    .nullable()
-    .describe('Latest House of Representatives date in this dataset, if available.'),
-  senate: z.iso.date().nullable().describe('Latest Senate date in this dataset, if available.'),
-});
 const coverage = z
   .object({
     start: z.iso.date().describe('Earliest supported Hansard date.'),

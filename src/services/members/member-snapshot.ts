@@ -1,6 +1,7 @@
 /** @fileoverview Indexed, request-consistent member queries and dated attribution. */
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
-import { DateSchema } from '../hansard/types.js';
+import { canberraDate } from '../canberra-date.js';
+import { COVERAGE_START, DateSchema } from '../hansard/types.js';
 import { fold, openAustraliaParty } from './handbook.js';
 import {
   type MemberData,
@@ -24,7 +25,27 @@ const commonPartyNames = new Map([
   [45, 'Nationals'],
 ]);
 const ambiguousPartyNames = new Set(['country liberal party', 'clp']);
-const canberraDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Australia/Canberra' });
+const titles = new Set([
+  'senator',
+  'mr',
+  'mrs',
+  'ms',
+  'miss',
+  'dr',
+  'prof',
+  'professor',
+  'rev',
+  'reverend',
+  'sir',
+  'dame',
+  'the',
+  'rt',
+  'right',
+  'hon',
+  'honourable',
+  'mp',
+  'mhr',
+]);
 type Service = MemberHistory['service'][number];
 type Appointment = MemberHistory['ministries'][number];
 type PartyFilter = { names: string[] } | { error: ReturnType<typeof validationError> };
@@ -75,16 +96,23 @@ function effectiveParty(member: MemberHistory | undefined, date: string) {
   return member?.party_service.find((entry) => covers(entry, date));
 }
 
-/** A day in a partial boundary period is only certain at its latest possible start or earliest end. */
-function coversAppointment(appointment: Appointment, date: string) {
-  const { from, until } = appointment;
-  if (!from) return false;
-  const latestStart = yearOnly.test(from)
+function currentService(member: MemberHistory) {
+  return member.service.find((entry) => entry.until === null);
+}
+
+function latestStart(from: string | null) {
+  if (!from) return;
+  return yearOnly.test(from)
     ? `${from}-12-31`
     : yearAndMonth.test(from)
       ? lastDayOfMonth(from)
       : DateSchema.safeParse(from).data;
-  if (!latestStart || date < latestStart) return false;
+}
+
+/** A day in a partial boundary period is only certain at its latest possible start or earliest end. */
+function coversAppointment(from: string | null, until: string | null, date: string) {
+  const start = latestStart(from);
+  if (!start || date < start) return false;
   if (until === null) return true;
   const earliestEnd = yearOnly.test(until)
     ? `${until}-01-01`
@@ -92,6 +120,52 @@ function coversAppointment(appointment: Appointment, date: string) {
       ? `${until}-01`
       : DateSchema.safeParse(until).data;
   return earliestEnd !== undefined && date <= earliestEnd;
+}
+
+function ministryCovers(row: Appointment, date: string) {
+  return coversAppointment(row.ministry_from, row.ministry_until, date);
+}
+
+/** Preserve all overlapping ministries and keep a source association even across a gap. */
+function datedMinistries(rows: Appointment[], date: string) {
+  if (rows.length < 2) return rows;
+  const groups = Map.groupBy(rows, ({ role, preposition, portfolio, from, until }) =>
+    JSON.stringify([role, preposition, portfolio, from, until]),
+  );
+  const selected = new Set<Appointment>();
+  for (const group of groups.values()) {
+    const active = group.filter((row) => ministryCovers(row, date));
+    if (active.length) {
+      for (const row of active) selected.add(row);
+      continue;
+    }
+    const ordered = group
+      .map((row) => ({ row, start: latestStart(row.ministry_from) }))
+      .sort((a, b) => (a.start ?? '').localeCompare(b.start ?? ''));
+    const fallback =
+      ordered.findLast(({ start }) => start && start <= date) ??
+      ordered.find(({ start }) => start) ??
+      ordered[0];
+    if (fallback) selected.add(fallback.row);
+  }
+  return rows.filter((row) => selected.has(row));
+}
+
+/** Only returned cards can trigger notices, even when later pages have ministry gaps. */
+export function ministryGapNotices(rows: MemberSearchRow[], date: string): string[] {
+  const gaps = rows.flatMap((card) =>
+    [...(card.ministries ?? []), ...(card.shadow_ministries ?? [])]
+      .filter((row) => !ministryCovers(row, date))
+      .map(
+        (row) =>
+          `${card.name} (${[row.role, row.preposition, row.portfolio].filter(Boolean).join(' ')})`,
+      ),
+  );
+  return gaps.length
+    ? [
+        `The following appointments cover ${date}, but their ministry on that day is unconfirmed. A recorded association is shown for ${gaps.join('; ')}.`,
+      ]
+    : [];
 }
 
 function lastDayOfMonth(month: string): string {
@@ -119,10 +193,12 @@ export class MemberSnapshot {
   readonly #byTerm = new Map<string, SeatTerm>();
   readonly #termScopes = new Map<string, SeatTermScope>();
   readonly #byNameToken = new Map<string, Set<MemberHistory>>();
+  readonly #byJoinedName = new Map<string, Set<MemberHistory>>();
   readonly #members: readonly MemberHistory[];
   readonly #sourceParties: MemberData['references']['parties'];
   readonly #parties = new Map<string, Set<string>>();
   readonly #electorates = new Set<string>();
+  readonly #occupiedElectorates = new Set<string>();
   readonly #electorateAliases = new Map<string, string | null>();
 
   constructor(data: MemberData, notices: string[] = []) {
@@ -165,6 +241,13 @@ export class MemberSnapshot {
     this.terms = Object.freeze(this.#members.flatMap((member) => member.seat_terms));
     for (const member of this.#members) {
       freeze(member);
+      if (
+        member.sitting_now &&
+        member.electorate &&
+        currentService(member)?.house === 'representatives'
+      ) {
+        this.#occupiedElectorates.add(member.electorate);
+      }
       for (const id of [
         member.phid,
         member.person_id,
@@ -214,44 +297,91 @@ export class MemberSnapshot {
         const name = fold(party);
         if (name && !this.#parties.has(name)) this.#parties.set(name, new Set([name]));
       }
-      for (const token of tokens(
-        [member.name, member.given_name, member.family_name, member.preferred_name].join(' '),
-      )) {
-        const bucket = this.#byNameToken.get(token) ?? new Set();
+      const indexName = (index: Map<string, Set<MemberHistory>>, token: string) => {
+        const bucket = index.get(token) ?? new Set();
         bucket.add(member);
-        this.#byNameToken.set(token, bucket);
+        index.set(token, bucket);
+      };
+      for (const token of tokens(member.name)) indexName(this.#byNameToken, token);
+      for (const part of [member.given_name, member.family_name, member.preferred_name]) {
+        if (!part) continue;
+        const words = tokens(part);
+        for (const token of words) indexName(this.#byNameToken, token);
+        if (words.length > 1) indexName(this.#byJoinedName, words.join(''));
       }
     }
     Object.freeze(this);
   }
 
-  #named(name: string): MemberHistory[] {
-    const [first, ...rest] = tokens(name);
-    if (!first) return [];
-    return [...(this.#byNameToken.get(first) ?? [])].filter((member) =>
-      rest.every((token) => this.#byNameToken.get(token)?.has(member)),
-    );
+  #named(name: string, archiveOnly = false) {
+    let historical = false;
+    const match = (words: string[], joined: boolean) => {
+      const [first, ...rest] = words;
+      if (!first) return [];
+      const pool = new Set(this.#byNameToken.get(first));
+      if (joined) for (const member of this.#byJoinedName.get(first) ?? []) pool.add(member);
+      return [...pool].filter((member) => {
+        if (
+          !rest.every(
+            (word) =>
+              this.#byNameToken.get(word)?.has(member) ||
+              (joined && this.#byJoinedName.get(word)?.has(member)),
+          )
+        )
+          return false;
+        if (!archiveOnly || !member.until || member.until >= COVERAGE_START) return true;
+        historical = true;
+        return false;
+      });
+    };
+    const lookup = (words: string[]) => {
+      const literal = match(words, false);
+      return literal.length || !words.some((word) => this.#byJoinedName.has(word))
+        ? literal
+        : match(words, true);
+    };
+    const words = [...new Set(tokens(name))];
+    let matches = lookup(words);
+    if (!matches.length && words.some((word) => titles.has(word))) {
+      matches = lookup(words.filter((word) => !titles.has(word)));
+    }
+    return { matches, historical };
   }
 
-  /** Look up a single person by exact ID or all supplied name tokens. */
-  resolveMember(selector: string): PersonIdentity | undefined {
+  /** Exact IDs bypass archive scope. A historical-only name returns null, an unknown selector undefined. */
+  resolveMember(selector: string): PersonIdentity | null | undefined {
     const key = shortOpenAustraliaId(fold(selector));
     const exact = this.#byId.get(key);
     if (exact) return this.#identity(exact, this.#byTerm.has(key) ? key : null);
     if (key.includes('/') || /^\d+$/.test(key)) return undefined;
-    const matches = this.#named(selector);
-    if (matches.length > 1) {
+    const { matches, historical } = this.#named(selector, true);
+    if (!matches.length) return historical ? null : undefined;
+    // A fallback can otherwise silently replace a historical name with a different person.
+    const [match] = matches;
+    if (
+      matches.length > 1 ||
+      (match && historical && !this.#named(selector).matches.includes(match))
+    ) {
       const candidates = matches.map((member) => this.#identity(member, null));
       const choices = matches.map(({ name, phid, person_id }) => {
         const ids = [phid, person_id].filter(Boolean).join(', ');
         return ids ? `${name} (${ids})` : name;
       });
       throw validationError(
-        `More than one member matches that name. Candidates: ${choices.join('; ')}.`,
-        { reason: 'ambiguous_member', candidates },
+        matches.length > 1
+          ? `More than one member matches that name. Candidates: ${choices.join('; ')}.`
+          : `The closest matches left Parliament before the archive began. Check auparl_search_members for their IDs. The archive search would select a different person: ${choices[0]}.`,
+        {
+          reason: 'ambiguous_member',
+          candidates,
+          ...(matches.length === 1 && {
+            recovery: {
+              hint: 'Verify the intended person in auparl_search_members, then retry with their PHID or prefixed OpenAustralia person ID.',
+            },
+          }),
+        },
       );
     }
-    const [match] = matches;
     return match && this.#identity(match, null);
   }
 
@@ -303,9 +433,14 @@ export class MemberSnapshot {
         };
   }
 
+  /** Check an exact postcode-map seat name independently of the caller's search filters. */
+  hasSittingMember(electorate: string): boolean {
+    return this.#occupiedElectorates.has(electorate);
+  }
+
   /** Filter member cards, matching related house, state, electorate and parliament on one service record. */
   search(input: MemberSearch): MemberSearchRow[] {
-    const names = input.name === undefined ? undefined : new Set(this.#named(input.name));
+    const names = input.name === undefined ? undefined : new Set(this.#named(input.name).matches);
     const party = input.party === undefined ? undefined : this.partyFilter(input.party);
     if (party && 'error' in party) throw party.error;
     const parties = party && new Set(party.names);
@@ -380,13 +515,15 @@ export class MemberSnapshot {
       Boolean(input.sitting_now) &&
       input.parliament === undefined &&
       input.service_date === undefined;
-    const partyDate =
-      input.service_date ?? (currentOnly && parties ? canberraDate.format(new Date()) : undefined);
-    const partyBounds = input.service_date === undefined ? bounds : undefined;
+    const partyDate = currentOnly && parties ? canberraDate.format(new Date()) : undefined;
     const matchesOffice =
       office &&
       ((appointment: Appointment) => {
-        if (input.office_date && !coversAppointment(appointment, input.office_date)) return false;
+        if (
+          input.office_date &&
+          !coversAppointment(appointment.from, appointment.until, input.office_date)
+        )
+          return false;
         const roleWords = tokens(appointment.role);
         const portfolioWords = tokens(appointment.portfolio ?? '');
         if (office.every((word) => roleWords.includes(word) || portfolioWords.includes(word))) {
@@ -420,33 +557,71 @@ export class MemberSnapshot {
     for (const member of this.#members) {
       if (names && !names.has(member)) continue;
       if (input.sitting_now !== undefined && input.sitting_now !== member.sitting_now) continue;
-      if (!needsService && !partyDate) {
+      let onDate: MemberSearchRow['on_date'];
+      if (input.service_date) {
+        for (const service of member.service) {
+          if (!matchesService(service)) continue;
+          const { house, state, electorate, from, until } = service;
+          if (onDate?.from && (!from || onDate.from >= from)) continue;
+          const affiliation = member.handbook_available
+            ? effectiveParty(member, input.service_date)
+            : this.#termParty(member, service);
+          const party = affiliation?.party ?? null;
+          if (parties && !parties.has(fold(party))) continue;
+          onDate = {
+            house,
+            state,
+            electorate,
+            from,
+            until,
+            party,
+            abbreviation: affiliation?.abbreviation ?? null,
+          };
+        }
+        if (!onDate) continue;
+      } else if (!needsService && !partyDate) {
         if (parties && !parties.has(fold(member.party))) continue;
       } else {
-        const current = currentOnly
-          ? member.service.find((entry) => entry.until === null)
-          : undefined;
+        const current = currentOnly ? currentService(member) : undefined;
         const service = currentOnly ? (current ? [current] : []) : member.service;
         if (
           !service.some(
             (entry) =>
               matchesService(entry) &&
-              (!parties || this.#matchesDatedParty(member, entry, parties, partyBounds, partyDate)),
+              (!parties || this.#matchesDatedParty(member, entry, parties, bounds, partyDate)),
           )
         )
           continue;
       }
-      if (!matchesOffice) {
-        rows.push(memberCardSchema.parse(member));
-        continue;
+      const ministries = matchesOffice && member.ministries.filter(matchesOffice);
+      const shadow = matchesOffice && member.shadow_ministries.filter(matchesOffice);
+      if (matchesOffice && !ministries?.length && !shadow?.length) continue;
+      const card: MemberSearchRow = memberCardSchema.parse(member);
+      if (onDate) card.on_date = onDate;
+      if (ministries && shadow) {
+        card.ministries = input.office_date
+          ? datedMinistries(ministries, input.office_date)
+          : ministries;
+        card.shadow_ministries = input.office_date
+          ? datedMinistries(shadow, input.office_date)
+          : shadow;
       }
-      const ministries = member.ministries.filter(matchesOffice);
-      const shadow_ministries = member.shadow_ministries.filter(matchesOffice);
-      if (ministries.length || shadow_ministries.length) {
-        rows.push({ ...memberCardSchema.parse(member), ministries, shadow_ministries });
-      }
+      rows.push(card);
     }
     return rows;
+  }
+
+  #termParty(member: MemberHistory, service: Service) {
+    const term = member.seat_terms.find(
+      (entry) =>
+        entry.house === service.house &&
+        entry.from === service.from &&
+        entry.until === service.until &&
+        entry.state === service.state &&
+        entry.electorate === service.electorate,
+    );
+    const party = openAustraliaParty(term?.party, this.#sourceParties);
+    return party && { party: party.name, abbreviation: party.abbreviation };
   }
 
   #matchesDatedParty(
@@ -467,16 +642,7 @@ export class MemberSnapshot {
       (!bounds?.endExclusive || candidate < bounds.endExclusive) &&
       (candidate !== service.until || candidate !== bounds?.start || service.from === candidate);
     if (!member.handbook_available) {
-      return (
-        inScope(start) &&
-        member.seat_terms.some(
-          (term) =>
-            term.house === service.house &&
-            term.from === service.from &&
-            term.until === service.until &&
-            parties.has(fold(openAustraliaParty(term.party, this.#sourceParties)?.name)),
-        )
-      );
+      return inScope(start) && parties.has(fold(this.#termParty(member, service)?.party));
     }
     const matchesAt = (candidate: string) =>
       inScope(candidate) && parties.has(fold(effectiveParty(member, candidate)?.party));

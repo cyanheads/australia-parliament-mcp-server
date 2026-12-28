@@ -9,7 +9,7 @@ import {
   SpeechSchema,
   type Voter,
 } from './hansard/types.js';
-import type { MemberSnapshot } from './members/member-snapshot.js';
+import { coversSeatTermWindow, type MemberSnapshot } from './members/member-snapshot.js';
 import { personIdentitySchema } from './members/member-types.js';
 
 type Day = Pick<SittingDay, 'house' | 'date' | 'url' | 'proof'>;
@@ -104,6 +104,14 @@ const namedVoter = z
     name: z.string().describe('Voter name as published.'),
     ...personFields,
     ...affiliation,
+    electorate: z
+      .string()
+      .nullable()
+      .describe('House electorate on the sitting date, or null for senators and unknown seats.'),
+    state: z
+      .string()
+      .nullable()
+      .describe('State or territory represented on the sitting date, if known.'),
   })
   .describe('Named voter with identity and historical affiliation where available.');
 export const divisionDetailsSchema = divisionSummarySchema.extend({
@@ -129,23 +137,41 @@ export const divisionDetailsSchema = divisionSummarySchema.extend({
     .describe('True when the preceding question is reproduced as an excerpt.'),
 });
 
-function enrichVoter(voter: Voter, date: string, members: MemberSnapshot) {
+function enrichVoter(voter: Voter, day: Day, members: MemberSnapshot) {
+  const identity = participant(voter.term_id, voter.name, day.date, members);
+  const history = identity.term_id ? members.history(identity.term_id) : undefined;
+  // Hansard can still carry a former term ID after a transfer or party change.
+  const seats = history?.seat_terms.filter((term) => {
+    if (term.house !== day.house) return false;
+    const scope = members.seatTermScope(term.id);
+    return scope && coversSeatTermWindow(scope.window, day.date);
+  });
+  const seat = seats?.length === 1 ? seats[0] : undefined;
   return {
     name: voter.name,
-    ...participant(voter.term_id, voter.name, date, members),
+    ...identity,
+    electorate: day.house === 'representatives' ? (seat?.electorate ?? null) : null,
+    state: seat?.state ?? null,
   };
 }
 
-function divisionVotes(day: Day, division: Division, members: MemberSnapshot) {
-  const enrich = (voter: Voter) => enrichVoter(voter, day.date, members);
-  const ayes = division.ayes.map(enrich);
-  const noes = division.noes.map(enrich);
+function divisionVotes(
+  day: Day,
+  division: Division,
+  members: MemberSnapshot,
+  includeVoters: boolean,
+) {
   const tallies = new Map<string | null, z.infer<typeof tallySchema>>();
+  const ayes: ReturnType<typeof enrichVoter>[] = [];
+  const noes: ReturnType<typeof enrichVoter>[] = [];
   for (const [side, votes] of [
     ['ayes', ayes],
     ['noes', noes],
   ] as const) {
-    for (const { party } of votes) {
+    for (const voter of division[side]) {
+      const named = includeVoters ? enrichVoter(voter, day, members) : undefined;
+      if (named) votes.push(named);
+      const { party } = named ?? participant(voter.term_id, voter.name, day.date, members);
       const tally = tallies.get(party) ?? { party, ayes: 0, noes: 0 };
       tally[side]++;
       tallies.set(party, tally);
@@ -160,7 +186,7 @@ export function divisionDetails(
   members: MemberSnapshot,
   { includeVoters = true } = {},
 ) {
-  const { ayes, noes, party_tallies } = divisionVotes(day, division, members);
+  const { ayes, noes, party_tallies } = divisionVotes(day, division, members, includeVoters);
   return {
     ...division,
     preceding_question_is_excerpt: division.preceding_question !== null,
@@ -169,13 +195,13 @@ export function divisionDetails(
     url: day.url,
     proof: day.proof,
     ...(includeVoters ? {} : { voters_included: false as const }),
-    ayes: includeVoters ? ayes : [],
-    noes: includeVoters ? noes : [],
+    ayes,
+    noes,
     pairs: includeVoters
       ? division.pairs.map(
           ([one, two]): [ReturnType<typeof enrichVoter>, ReturnType<typeof enrichVoter>] => [
-            enrichVoter(one, day.date, members),
-            enrichVoter(two, day.date, members),
+            enrichVoter(one, day, members),
+            enrichVoter(two, day, members),
           ],
         )
       : [],
@@ -192,7 +218,7 @@ export function divisionSummary(day: Day, division: Division, members: MemberSna
     preceding_question: _text,
     ...summary
   } = division;
-  const { party_tallies } = divisionVotes(day, division, members);
+  const { party_tallies } = divisionVotes(day, division, members, false);
   return {
     ...summary,
     house: day.house,

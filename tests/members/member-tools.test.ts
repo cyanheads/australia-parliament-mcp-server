@@ -348,7 +348,10 @@ describe('member and reference tool contracts', () => {
       ],
       total: 1,
       next_offset: null,
-      notices: [expect.stringContaining('limited to 100')],
+      notices: [
+        expect.stringContaining('limited to 100'),
+        expect.stringContaining('Ada McKay (Minister for Education)'),
+      ],
     });
     expectData(await runToolContract(searchMembersTool, { ...input, offset: 1, limit: 1 }), {
       rows: [],
@@ -429,6 +432,82 @@ describe('member and reference tool contracts', () => {
     await writeFile(cachePath, JSON.stringify(data));
     initMembersService(cachePath);
   }
+
+  it('combines joined and titled names with dated seats on both surfaces', async () => {
+    expectData(
+      await runToolContract(searchMembersTool, {
+        name: 'Ms ONeill MP',
+        service_date: '2020-01-01',
+        party: 'LIB',
+      }),
+      {
+        total: 1,
+        rows: [
+          {
+            person_id: 'person/10003',
+            on_date: {
+              house: 'representatives',
+              electorate: 'Bay',
+              state: 'New South Wales',
+              from: '2019-05-18',
+              until: '2022-05-20',
+              party: 'Liberal Party of Australia',
+              abbreviation: 'LIB',
+            },
+          },
+        ],
+      },
+    );
+    const blank = await runToolContract(searchMembersTool, { name: 'Ada', service_date: ' ' });
+    expectData(blank, { total: 1 });
+    expect(searchMembersTool.output.parse(blank.structuredContent).rows[0]).not.toHaveProperty(
+      'on_date',
+    );
+  });
+
+  it('reports uncovered ministry associations only for appointments on the returned page', async () => {
+    await useMutatedCache('ministries.json', (data) => {
+      const ada = data.members.find(({ phid }) => phid === 'A1');
+      const ben = data.members.find(({ phid }) => phid === 'B2');
+      if (!ada?.ministries[0] || !ben) throw new Error('Missing fixture members');
+      const first = {
+        ...ada.ministries[0],
+        ministry: 'First',
+        ministry_from: '2022-05-01',
+        ministry_until: '2022-07-01',
+      };
+      const second = {
+        ...first,
+        ministry: 'Second',
+        ministry_from: '2022-07-01',
+        ministry_until: null,
+      };
+      ada.ministries = [first, second];
+      ben.shadow_ministries = [first];
+    });
+    const input = { office: 'Minister for Education', office_date: '2022-08-01', limit: 1 };
+    expectData(await runToolContract(searchMembersTool, input), {
+      rows: [{ phid: 'A1', ministries: [{ ministry: 'Second' }] }],
+      total: 2,
+      notices: [],
+    });
+    expectData(await runToolContract(searchMembersTool, { ...input, offset: 1 }), {
+      rows: [
+        { phid: 'B2', shadow_ministries: [{ ministry: 'First', ministry_until: '2022-07-01' }] },
+      ],
+      total: 2,
+      notices: [expect.stringContaining('Ben McKay')],
+    });
+    expectData(await runToolContract(searchMembersTool, { ...input, offset: 2 }), {
+      rows: [],
+      total: 2,
+      notices: [expect.stringContaining('Offset 2')],
+    });
+    expectData(await runToolContract(searchMembersTool, { office: input.office, name: 'Ada' }), {
+      rows: [{ ministries: [{ ministry: 'First' }, { ministry: 'Second' }] }],
+      notices: [],
+    });
+  });
 
   it('matches partial connector office titles, excludes #21 roles, and rejects dangling connector queries through the tool contract', async () => {
     expect(searchMembersTool.input.shape.office.description).toContain('Minister for Health');
@@ -663,6 +742,15 @@ describe('member and reference tool contracts', () => {
             phid: 'A1',
             party: 'Independent',
             sitting_now: true,
+            on_date: {
+              house: 'senate',
+              electorate: null,
+              state: 'Queensland',
+              party: 'Liberal Party of Australia',
+              abbreviation: 'LIB',
+              from: '2019-05-18',
+              until: '2022-05-20',
+            },
             ministries: [expect.objectContaining({ role: 'Minister', portfolio: 'Education' })],
           },
         ],
@@ -830,7 +918,7 @@ describe('member and reference tool contracts', () => {
     expectData(first, {
       total: 103,
       next_offset: 100,
-      notices: [expect.stringContaining('limited to 100')],
+      notices: [expect.stringContaining('limited to 100'), expect.stringContaining('unconfirmed')],
     });
     expect(searchMembersTool.output.parse(first.structuredContent).rows).toHaveLength(100);
     const tail = await runToolContract(searchMembersTool, { ...input, offset: 100 });
@@ -1198,12 +1286,17 @@ describe('member and reference tool contracts', () => {
       .looseObject({ refresh_day: z.iso.date() })
       .parse(JSON.parse(await readFile(join(directory, 'members.json'), 'utf8')));
     const stalePath = join(directory, 'bounded-stale.json');
-    await writeFile(stalePath, JSON.stringify({ ...cache, refresh_day: '2000-01-01' }));
+    await writeFile(
+      stalePath,
+      JSON.stringify({ ...cache, refresh_day: '2000-01-01', fetched_at: '2000-01-01T15:00:00Z' }),
+    );
     initMembersService(stalePath);
     expectData(await runToolContract(searchMembersTool, { name: 'McKay' }), {
       rows: [{ phid: 'A1' }, { phid: 'B2' }],
       total: 2,
-      notices: [expect.stringContaining('last verified snapshot is in use')],
+      notices: [
+        'Member sources could not be refreshed. This result uses the copy fetched on 2000-01-02.',
+      ],
     });
   });
 

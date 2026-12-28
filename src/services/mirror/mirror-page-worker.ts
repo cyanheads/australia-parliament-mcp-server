@@ -32,13 +32,18 @@ async function readPage(path: string, query: MirrorReadQuery): Promise<MirrorPag
 
       if (query.parties) {
         db.exec(`CREATE TEMP TABLE term_parties (
-          term_id TEXT NOT NULL, starts TEXT NOT NULL, end_exclusive TEXT, party TEXT NOT NULL,
-          PRIMARY KEY (term_id, starts)
+          term_id TEXT NOT NULL, starts TEXT NOT NULL, end_exclusive TEXT, party TEXT,
+          person TEXT NOT NULL, PRIMARY KEY (term_id, starts)
         )`);
         db.prepare(`INSERT INTO temp.term_parties
-          SELECT value->>0, value->>1, value->>2, value->>3 FROM json_each(?)`).run(
+          SELECT value->>0, value->>1, value->>2, value->>3, value->>4 FROM json_each(?)`).run(
           JSON.stringify(query.parties),
         );
+      }
+      if (query.comparedDivisions) {
+        // Reuse the same per-person comparisons for the count and the ordered page.
+        const [sql, ...params] = query.comparedDivisions;
+        db.prepare(`CREATE TEMP TABLE compared_divisions AS ${sql}`).run(...params);
       }
       const unknown = query.unknownVenue
         ? totalRow.parse(db.prepare(query.unknownVenue[0]).get(...query.unknownVenue.slice(1)))

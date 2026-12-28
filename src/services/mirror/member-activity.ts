@@ -54,10 +54,10 @@ export interface CoverageBounds {
 /** Whether a member with no linked seat terms has service overlapping the queried loaded coverage. */
 export function overlapsLoadedCoverage(
   member: MemberHistory,
-  latestLoaded: LoadedSittings | undefined,
+  latestLoaded: LoadedSittings,
   bounds?: CoverageBounds,
 ): boolean {
-  if (member.seat_terms.length > 0 || !latestLoaded) return false;
+  if (member.seat_terms.length > 0) return false;
   const startBound = bounds?.from && bounds.from > COVERAGE_START ? bounds.from : COVERAGE_START;
   const periodOverlaps = (
     from: string | null,

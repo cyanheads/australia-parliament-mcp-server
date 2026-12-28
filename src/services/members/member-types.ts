@@ -93,10 +93,13 @@ export const memberCardSchema = z
     phid: z.string().nullable().describe('Official Handbook identifier, including numeric PHIDs.'),
     person_id: z.string().nullable().describe('OpenAustralia person ID across terms.'),
     name: z.string().describe('Parliamentarian’s display name.'),
-    ...party,
+    party: party.party.describe('Latest party name, if known.'),
+    abbreviation: party.abbreviation.describe('Latest party abbreviation, if known.'),
     houses: z.array(memberHouseSchema).describe('Houses in which the member has served.'),
-    electorate: z.string().nullable().describe('House electorate, if recorded.'),
-    state: z.string().nullable().describe('State or territory of service.'),
+    electorate: seat.electorate.describe(
+      'Electorate of the current or latest service record, null for Senate service or if unknown.',
+    ),
+    state: seat.state.describe('State or territory of the current or latest service record.'),
     ...dates,
     sitting_now: z.boolean().describe('Current parliamentary membership.'),
   })
@@ -104,6 +107,12 @@ export const memberCardSchema = z
 /** Search cards include appointment records only when filtering by office. */
 export const memberSearchRowSchema = memberCardSchema
   .extend({
+    on_date: z
+      .object({ ...seat, ...party, ...dates })
+      .optional()
+      .describe(
+        'Seat, service dates and affiliation on service_date. The later qualifying service wins on a transition day. Party fields are null when unknown.',
+      ),
     ministries: appointments.ministries.optional().describe('Matching ministerial appointments.'),
     shadow_ministries: appointments.shadow_ministries
       .optional()

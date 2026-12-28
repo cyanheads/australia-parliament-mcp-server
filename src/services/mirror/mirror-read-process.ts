@@ -5,6 +5,8 @@ import { internalError, serviceUnavailable, timeout } from '@cyanheads/mcp-ts-co
 import { type MirrorReadQuery, mirrorPageReply } from './mirror-page.js';
 
 const readSlots = 2;
+const waitSlots = 8;
+const waitLimitMs = 10_000;
 const readDeadlineMs = 30_000;
 const source = import.meta.url.endsWith('.ts');
 const entry = fileURLToPath(
@@ -53,51 +55,84 @@ function busy() {
   });
 }
 
+function timedOut() {
+  return timeout('The Hansard search timed out.', {
+    reason: 'mirror_timeout',
+    retryable: true,
+  });
+}
+
 /** Share the read limit across mirror searches and member activity batches. */
 export function createMirrorReadProcess(path: string) {
   const closing = new AbortController();
   const active = new Set<Promise<string>>();
+  const waiting = new Set<{ expiresAt: number; wake: () => void }>();
+
+  // A child may close before an overdue timer fires. Check elapsed time before handing off.
+  function drain() {
+    for (const waiter of waiting) {
+      if (active.size >= readSlots && performance.now() < waiter.expiresAt) break;
+      waiter.wake();
+    }
+  }
+
+  async function execute(query: MirrorReadQuery, signal: AbortSignal, deadlineAt: number) {
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(timedOut()), deadlineAt - performance.now());
+    const running = AbortSignal.any([signal, deadline.signal]);
+    const request = run(path, query, running);
+    active.add(request);
+    try {
+      const result = mirrorPageReply.parse(JSON.parse(await request));
+      running.throwIfAborted();
+      if (performance.now() >= deadlineAt) throw timedOut();
+      switch (result.state) {
+        case 'ready':
+          return result;
+        case 'initializing':
+          throw serviceUnavailable('The Hansard mirror is still initializing.', {
+            reason: 'mirror_initializing',
+          });
+        case 'busy':
+          throw busy();
+        case 'failed':
+          throw internalError('The Hansard mirror could not read the requested page.');
+      }
+    } finally {
+      clearTimeout(timer);
+      active.delete(request);
+      drain();
+    }
+  }
+
   return {
     async read(query: MirrorReadQuery, caller?: AbortSignal) {
       caller?.throwIfAborted();
       closing.signal.throwIfAborted();
-      if (active.size >= readSlots) throw busy();
+      const now = performance.now();
+      const deadlineAt = now + readDeadlineMs;
+      const signal = caller ? AbortSignal.any([caller, closing.signal]) : closing.signal;
+      if (active.size < readSlots) return execute(query, signal, deadlineAt);
+      drain();
+      if (waiting.size >= waitSlots) throw busy();
 
-      const deadline = new AbortController();
-      const timer = setTimeout(
-        () =>
-          deadline.abort(
-            timeout('The Hansard search timed out.', {
-              reason: 'mirror_timeout',
-              retryable: true,
-            }),
-          ),
-        readDeadlineMs,
-      );
-      const signal = AbortSignal.any(
-        caller ? [caller, closing.signal, deadline.signal] : [closing.signal, deadline.signal],
-      );
-      const request = run(path, query, signal);
-      active.add(request);
-      try {
-        const result = mirrorPageReply.parse(JSON.parse(await request));
-        signal.throwIfAborted();
-        switch (result.state) {
-          case 'ready':
-            return result;
-          case 'initializing':
-            throw serviceUnavailable('The Hansard mirror is still initializing.', {
-              reason: 'mirror_initializing',
-            });
-          case 'busy':
-            throw busy();
-          case 'failed':
-            throw internalError('The Hansard mirror could not read the requested page.');
-        }
-      } finally {
-        clearTimeout(timer);
-        active.delete(request);
+      const pending = Promise.withResolvers<Awaited<ReturnType<typeof execute>>>();
+      const waiter = { expiresAt: now + waitLimitMs, wake };
+      const timer = setTimeout(() => finish(true), waitLimitMs);
+      function wake() {
+        finish(performance.now() >= waiter.expiresAt);
       }
+      function finish(expired: boolean) {
+        waiting.delete(waiter);
+        clearTimeout(timer);
+        signal.removeEventListener('abort', wake);
+        if (signal.aborted) pending.reject(signal.reason);
+        else if (expired) pending.reject(busy());
+        else pending.resolve(execute(query, signal, deadlineAt));
+      }
+      signal.addEventListener('abort', wake, { once: true });
+      waiting.add(waiter);
+      return await pending.promise;
     },
     async close() {
       closing.abort();

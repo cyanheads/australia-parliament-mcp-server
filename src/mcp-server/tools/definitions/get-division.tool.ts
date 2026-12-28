@@ -15,7 +15,7 @@ import {
 
 export const getDivisionTool = tool('auparl_get_division', {
   description:
-    'Read a recorded House or Senate division by house, sitting date and division number, or by house-qualified division ID. Returns every named aye, no and pair by default, or set include_voters to false for a compact view with counts, historical party tallies, bills, and the closing paragraph of the preceding speech.',
+    'Read a recorded House or Senate division by house, sitting date and division number, or by house-qualified division ID. Named voters and pairs include party, House electorate and state or territory on the sitting date where known. Set include_voters to false for counts, historical party tallies, bills and the closing paragraph of the preceding speech.',
   annotations,
   input: z.object({
     house: optionalField(HouseSchema).describe('House for a date-and-number lookup.'),

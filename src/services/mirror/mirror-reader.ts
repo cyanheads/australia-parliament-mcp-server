@@ -66,20 +66,26 @@ export const divisionSearchRowSchema = divisionSummarySchema
   .describe('One recorded division and any requested member vote status.');
 
 /** Filter and pagination inputs common to the two searches. */
-export interface SearchDivisionsInput {
+interface SearchInput {
   bill?: string | undefined;
   from?: string | undefined;
   heading?: string | undefined;
   house?: House | undefined;
   limit: number;
-  member?: string | undefined;
   offset: number;
   until?: string | undefined;
+}
+
+/** Optional division vote annotation and participation filters. */
+export interface SearchDivisionsInput extends SearchInput {
+  majority_party?: string | undefined;
+  member?: string | undefined;
+  party_vote?: 'with' | 'against' | undefined;
   vote?: ('aye' | 'no' | 'paired')[] | undefined;
 }
 
 /** Speech search adds FTS, venue, speaker, and dated party. */
-export interface SearchSpeechesInput extends Omit<SearchDivisionsInput, 'member' | 'vote'> {
+export interface SearchSpeechesInput extends SearchInput {
   include_full_text?: boolean | undefined;
   order?: 'newest' | 'relevance' | undefined;
   party?: string | undefined;
@@ -140,7 +146,7 @@ const missingLinkSpeechesNotice =
 const missingLinkDivisionsNotice =
   'This member has no linked OpenAustralia seat terms yet (seat_terms is empty), so recorded votes in the indexed archive cannot be matched by member ID. Omit vote or read the division with auparl_get_division.';
 
-function dayFilters(input: Pick<SearchDivisionsInput, 'house' | 'from' | 'until'>): Filter[] {
+function dayFilters(input: Pick<SearchInput, 'house' | 'from' | 'until'>): Filter[] {
   return [
     ...(input.house ? [['s.house = ?', input.house] satisfies Filter] : []),
     ...(input.from ? [['s.date >= ?', input.from] satisfies Filter] : []),
@@ -149,7 +155,7 @@ function dayFilters(input: Pick<SearchDivisionsInput, 'house' | 'from' | 'until'
 }
 
 function proceedingFilters(
-  input: SearchDivisionsInput,
+  input: SearchInput,
   headingIndex: 'speeches_heading_fts' | 'divisions_heading_fts',
 ): { filters: Filter[]; notices: string[] } {
   const filters = dayFilters(input);
@@ -223,48 +229,69 @@ function memberSelection(
   return { history, termIds: (history?.seat_terms ?? []).map(({ id }) => id) };
 }
 
-function voteFilter(
-  selection: Pick<ReturnType<typeof memberSelection>, 'termIds' | 'termScope'>,
-  vote: NonNullable<SearchDivisionsInput['vote']>,
+function matchingVotes(
+  { termIds, termScope, history }: ReturnType<typeof memberSelection>,
+  input: SearchDivisionsInput,
+  parties: string[] | undefined,
 ): Filter {
-  const sides = JSON.stringify(vote);
-  // The member annotation gives an aye precedence over a no, then a pairing.
-  const having = `GROUP BY v.division_id HAVING (CASE WHEN max(v.side = 'aye') THEN 'aye'
-    WHEN max(v.side = 'no') THEN 'no' ELSE 'paired' END) IN (SELECT value FROM json_each(?))`;
-  if (selection.termScope && selection.termScope.otherSameHouseTermIds.length > 0) {
-    return [
-      `p.id IN (SELECT v.division_id FROM votes AS v JOIN sittings AS vs ON vs.id = v.sitting_id
-        WHERE v.term_id IN (SELECT value FROM json_each(?))
-          AND (v.term_id = ? OR vs.house = ?)
-        ${having})`,
-      JSON.stringify(selection.termIds),
-      selection.termScope.id,
-      selection.termScope.house,
-      sides,
-    ];
+  const conditions: Filter[] = [
+    ['v.term_id IN (SELECT value FROM json_each(?))', JSON.stringify(termIds)],
+  ];
+  const siblings = termScope && termScope.otherSameHouseTermIds.length > 0;
+  if (siblings) conditions.push(['(v.term_id = ? OR s.house = ?)', termScope.id, termScope.house]);
+  if (input.party_vote) {
+    conditions.push(...dayFilters(input));
+    if (termScope) conditions.push(...termWindowFilters(termScope.window));
   }
-  const [whereTerm, param] = selection.termScope
-    ? ['v.term_id = ?', selection.termScope.id]
-    : ['v.term_id IN (SELECT value FROM json_each(?))', JSON.stringify(selection.termIds)];
+  const { sql, params } = where(conditions);
+  const join =
+    siblings || input.party_vote ? 'CROSS JOIN sittings AS s ON s.id = v.sitting_id' : '';
+  /**
+   * Lexical order matches member_vote precedence: aye before no before paired.
+   * With a single min(), SQLite takes the term from the row supplying that side.
+   */
+  const fields = input.party_vote ? ', v.term_id, v.sitting_id, s.date, min(v.side) AS side' : '';
+  const selected = `SELECT v.division_id${fields} FROM votes AS v ${join} ${sql}
+    GROUP BY v.division_id HAVING min(v.side) IN (SELECT value FROM json_each(?))`;
+  params.push(JSON.stringify(input.vote ?? ['aye', 'no']));
+  if (!input.party_vote) return [selected, ...params];
+
+  // Compare signed votes once per person, leaving the published list tallies untouched.
+  const excluded = history?.seat_terms.map((term) => term.id) ?? termIds;
+  const affiliation = parties
+    ? ''
+    : `JOIN temp.term_parties AS own ON own.term_id = v.term_id
+       AND v.date >= own.starts AND (own.end_exclusive IS NULL OR v.date < own.end_exclusive)`;
+  const target = parties ? 't.party IN (SELECT value FROM json_each(?))' : 't.party = own.party';
   return [
-    `p.id IN (SELECT v.division_id FROM votes AS v WHERE ${whereTerm} ${having})`,
-    param,
-    sides,
+    `SELECT v.division_id FROM (${selected}) AS v ${affiliation}
+      WHERE v.side != 'paired' AND (CASE v.side WHEN 'aye' THEN 1 ELSE -1 END) * (
+        SELECT sum(direction) FROM (
+          SELECT t.party, CASE min(peer.side) WHEN 'aye' THEN 1 ELSE -1 END AS direction
+          FROM votes AS peer JOIN temp.term_parties AS t ON t.term_id = peer.term_id
+          WHERE peer.sitting_id = v.sitting_id AND peer.division_id = v.division_id
+            AND peer.side != 'paired'
+            AND peer.term_id NOT IN (SELECT value FROM json_each(?))
+            AND v.date >= t.starts AND (t.end_exclusive IS NULL OR v.date < t.end_exclusive)
+          GROUP BY t.person
+        ) AS t WHERE t.party != 'independent' AND ${target}
+      ) ${input.party_vote === 'with' ? '>' : '<'} 0`,
+    ...params,
+    JSON.stringify(excluded),
+    ...(parties ? [JSON.stringify(parties)] : []),
   ];
 }
 
-function emptyResult<Row>(notices: string[]): {
-  rows: Row[];
-  total: number;
-  next_offset: null;
-  notices: string[];
-} {
-  return { rows: [], total: 0, next_offset: null, notices };
+function emptyResult<Row>(notices: string[], indexed_through: LoadedSittings) {
+  const rows: Row[] = [];
+  return { rows, total: 0, next_offset: null, notices, indexed_through };
 }
+
+const historicalNameNotice = `This name matches only members whose service ended before the Hansard archive began on ${COVERAGE_START}. Use auparl_search_members to find their service records.`;
 
 function coverageNotices(
   input: SearchSpeechesInput | SearchDivisionsInput,
-  latest?: LoadedSittings,
+  latest: LoadedSittings,
 ) {
   const notices: string[] = [];
   if (
@@ -274,7 +301,7 @@ function coverageNotices(
     notices.push(`The Hansard archive starts on ${COVERAGE_START}.`);
   }
   const through = input.until ?? input.from;
-  if (through && latest) {
+  if (through) {
     const house = 'venue' in input && input.venue ? 'representatives' : input.house;
     const houses: House[] = house ? [house] : ['representatives', 'senate'];
     for (const selected of houses) {
@@ -319,13 +346,24 @@ function emptySearchNotice(target: SearchPageTarget): string | null {
   } else {
     const { input } = target;
     if (input.vote?.length) {
-      fragments.push('Drop vote or add another side (aye, no, paired).');
+      fragments.push(
+        input.party_vote
+          ? 'Drop vote or include aye and no.'
+          : 'Drop vote or add another side (aye, no, paired).',
+      );
+    }
+    if (input.party_vote) {
+      fragments.push(
+        input.majority_party
+          ? 'Drop party_vote and majority_party together.'
+          : 'Drop party_vote to remove the comparison.',
+      );
     }
     const textFilters = (['heading', 'bill'] as const).filter((key) => Boolean(input[key]?.trim()));
     if (textFilters.length > 0) {
       fragments.push(`Use fewer or broader words in ${textFilters.join(' or ')}.`);
     }
-    droppable = (['house', 'member'] as const).filter((key) => Boolean(input[key]?.trim()));
+    droppable = input.house ? ['house'] : [];
   }
   if (droppable.length === 1) {
     fragments.push(`Try dropping ${droppable[0]}.`);
@@ -338,6 +376,7 @@ function emptySearchNotice(target: SearchPageTarget): string | null {
 
 function finishPage<Row>(
   target: SearchPageTarget,
+  indexed_through: LoadedSittings,
   rows: Row[],
   total: number,
   notices: string[],
@@ -359,6 +398,7 @@ function finishPage<Row>(
     total,
     next_offset: input.offset + rows.length < total ? input.offset + rows.length : null,
     notices,
+    indexed_through,
   };
 }
 
@@ -366,7 +406,7 @@ function pageQuery(
   source: string,
   filters: Filter[],
   fields: string,
-  input: SearchDivisionsInput,
+  input: SearchInput,
 ): MirrorPageQuery {
   const { sql, params } = where(filters);
   const relation = `FROM ${source} ${sql}`;
@@ -409,7 +449,13 @@ function projectParties(members: MemberSnapshot) {
     const starts = [...dates].sort();
     for (const [index, start] of starts.entries()) {
       const { party } = members.partyAtDate(identity, start);
-      if (party) periods.push([term.id, start, starts[index + 1] ?? null, fold(party)]);
+      periods.push([
+        term.id,
+        start,
+        starts[index + 1] ?? null,
+        party ? fold(party) : null,
+        term.person_id,
+      ]);
     }
   }
   partyProjections.set(members, periods);
@@ -489,9 +535,11 @@ export async function searchSpeeches(
       const notices = [
         ...coverageNotices(input, latestLoaded),
         ...filterNotices,
-        'No member matched the speaker. Use auparl_search_members to find a name or ID.',
+        member === null
+          ? historicalNameNotice
+          : 'No member matched the speaker. Use auparl_search_members to find a name or ID.',
       ];
-      return emptyResult<z.infer<typeof speechSearchRowSchema>>(notices);
+      return emptyResult<z.infer<typeof speechSearchRowSchema>>(notices, latestLoaded);
     }
     const selection = memberSelection(member, members);
     if (!selection.termScope && selection.termIds.length === 0) {
@@ -509,6 +557,7 @@ export async function searchSpeeches(
       if (missingLink) notices.push(missingLinkSpeechesNotice);
       return finishPage(
         { kind: 'speeches', input },
+        latestLoaded,
         [] as z.infer<typeof speechSearchRowSchema>[],
         0,
         notices,
@@ -567,6 +616,7 @@ export async function searchSpeeches(
     );
   return finishPage(
     { kind: 'speeches', input },
+    latestLoaded,
     rows.map((raw) => {
       const row = speechRow.parse(raw);
       const speech = storedSpeech.parse(JSON.parse(row.document));
@@ -592,18 +642,26 @@ export async function searchDivisions(
   signal?: AbortSignal,
 ) {
   const { filters, notices: filterNotices } = proceedingFilters(input, 'divisions_heading_fts');
+  const party = input.majority_party ? members.partyFilter(input.majority_party) : undefined;
+  if (party && 'error' in party) {
+    await reader.read(null, signal);
+    throw party.error;
+  }
   const member = input.member === undefined ? undefined : members.resolveMember(input.member);
   if (input.member !== undefined && !member) {
     const { latestLoaded } = await reader.read(null, signal);
     const notices = [
       ...coverageNotices(input, latestLoaded),
       ...filterNotices,
-      'No member matched that name or ID. Use auparl_search_members to find the member.',
+      member === null
+        ? historicalNameNotice
+        : 'No member matched that name or ID. Use auparl_search_members to find the member.',
     ];
-    return emptyResult<z.infer<typeof divisionSearchRowSchema>>(notices);
+    return emptyResult<z.infer<typeof divisionSearchRowSchema>>(notices, latestLoaded);
   }
   const selection = member ? memberSelection(member, members) : undefined;
-  if (input.vote && selection) {
+  let comparedDivisions: Filter | undefined;
+  if ((input.vote || input.party_vote) && selection) {
     if (!selection.termScope && selection.termIds.length === 0) {
       const { latestLoaded } = await reader.read(null, signal);
       const coverage = coverageNotices(input, latestLoaded);
@@ -615,9 +673,15 @@ export async function searchDivisions(
           from: input.from,
           until: input.until,
         });
-      if (missingLink) notices.push(missingLinkDivisionsNotice);
+      if (missingLink)
+        notices.push(
+          input.party_vote
+            ? 'This member has no linked OpenAustralia seat terms yet (seat_terms is empty), so recorded votes cannot be compared. Read the lists with auparl_get_division.'
+            : missingLinkDivisionsNotice,
+        );
       return finishPage(
         { kind: 'divisions', input },
+        latestLoaded,
         [] as z.infer<typeof divisionSearchRowSchema>[],
         0,
         notices,
@@ -625,7 +689,14 @@ export async function searchDivisions(
       );
     }
     if (selection.termScope) filters.push(...termWindowFilters(selection.termScope.window));
-    filters.push(voteFilter(selection, input.vote));
+    const matches = matchingVotes(selection, input, party?.names);
+    if (input.party_vote) {
+      comparedDivisions = matches;
+      filters.push(['p.id IN (SELECT division_id FROM temp.compared_divisions)']);
+    } else {
+      const [sql, ...params] = matches;
+      filters.push([`p.id IN (${sql})`, ...params]);
+    }
   }
   const termSet = new Set(selection?.termIds ?? []);
   const otherSameHouse = new Set(selection?.termScope?.otherSameHouseTermIds ?? []);
@@ -635,6 +706,10 @@ export async function searchDivisions(
     `${selectDay}, p.document`,
     input,
   );
+  if (comparedDivisions) {
+    query.parties = projectParties(members);
+    query.comparedDivisions = comparedDivisions;
+  }
   const { rows, total, latestLoaded } = await reader.read(query, signal);
   const coverage = coverageNotices(input, latestLoaded);
   const notices = [...coverage, ...filterNotices];
@@ -669,6 +744,7 @@ export async function searchDivisions(
     );
   return finishPage(
     { kind: 'divisions', input },
+    latestLoaded,
     results,
     total,
     notices,

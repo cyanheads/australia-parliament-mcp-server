@@ -11,6 +11,7 @@ export type MirrorReadQuery = MirrorPageQuery | { allRows: Filter } | null;
 export type MirrorPageQuery = {
   offset: number;
   parties?: PartyPeriod[];
+  comparedDivisions?: Filter;
   unknownVenue?: Filter;
 } & ({ count: Filter; page: Filter } | { textSearch: SpeechTextSearch });
 
@@ -18,14 +19,23 @@ export type PartyPeriod = [
   termId: string,
   starts: string,
   endExclusive: string | null,
-  party: string,
+  party: string | null,
+  person: string,
 ];
 
-const loadedSittings = z.object({
-  representatives: DateSchema.nullable(),
-  senate: DateSchema.nullable(),
+/** The two houses publish independently and either may have no data. */
+export const houseDates = z.object({
+  representatives: DateSchema.nullable().describe(
+    'Latest House of Representatives date in this dataset, if available.',
+  ),
+  senate: DateSchema.nullable().describe('Latest Senate date in this dataset, if available.'),
 });
-export type LoadedSittings = z.infer<typeof loadedSittings>;
+export type LoadedSittings = z.infer<typeof houseDates>;
+
+/** Both cutoffs come from the same read transaction as the page. */
+export const indexedThrough = houseDates.describe(
+  'Latest loaded sitting for each house across the index, regardless of filters. Null means no sitting loaded for that house. Earlier dates may have gaps.',
+);
 
 export const mirrorPageReply = z.discriminatedUnion('state', [
   z.object({
@@ -33,7 +43,7 @@ export const mirrorPageReply = z.discriminatedUnion('state', [
     rows: z.array(z.unknown()),
     total: z.number(),
     unknown: z.number(),
-    latestLoaded: loadedSittings.optional(),
+    latestLoaded: houseDates,
   }),
   z.object({ state: z.enum(['initializing', 'busy', 'failed']) }),
 ]);

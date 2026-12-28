@@ -9,7 +9,11 @@ import { getDivisionTool } from '@/mcp-server/tools/definitions/get-division.too
 import { getSittingTool } from '@/mcp-server/tools/definitions/get-sitting.tool.js';
 import { lookupSitting } from '@/services/hansard/hansard-service.js';
 import { initMembersService } from '@/services/members/members-service.js';
-import { createParliamentSources, parliamentFetch } from '../fixtures/parliament-sources.js';
+import {
+  createParliamentSources,
+  membersUrl,
+  parliamentFetch,
+} from '../fixtures/parliament-sources.js';
 import { billUrl, dayUrl, originalXml, sittingXml } from './fixtures.js';
 
 vi.mock('node:fs/promises', { spy: true });
@@ -683,6 +687,53 @@ describe('auparl_get_sitting', () => {
 });
 
 describe('auparl_get_division', () => {
+  it('uses the later House seat on a shared boundary while preserving source identifiers', async () => {
+    const url = `${membersUrl}representatives.xml`;
+    const xml = await routes.get(url)?.().text();
+    assert(xml);
+    routes.set(
+      url,
+      () =>
+        new Response(
+          xml
+            .replace('division="Bay"', 'division="Old Bay"')
+            .replace('todate="2023-12-31"', `todate="${date}"`)
+            .replace('fromdate="2024-01-01"', `fromdate="${date}"`),
+        ),
+    );
+    routes.set(
+      houseFile,
+      () =>
+        new Response(
+          sittingXml(date)
+            .replace('<member>Absent One', '<member id="uk.org.publicwhip/member/20002">Absent One')
+            .replace('lord/98765', 'member/20003'),
+        ),
+    );
+    routes.set(originalFile, () => new Response(originalXml(date)));
+    const result = success(
+      await finish(runToolContract(getDivisionTool, { house, date, number: 9 })),
+    );
+    const seat = { electorate: 'Bay', state: 'New South Wales' };
+    const unknown = { electorate: null, state: null };
+    expect(result).toMatchObject({
+      division: {
+        ayes: [{ ...seat, term_id: 'member/20001', office_code: null, party: liberal }],
+        noes: [{ ...unknown, term_id: 'lord/30001' }],
+        pairs: [
+          [
+            { ...unknown, term_id: 'lord/30001' },
+            { ...seat, term_id: 'member/20002', office_code: 'SPK' },
+          ],
+          [
+            { ...unknown, term_id: 'member/20003' },
+            { ...unknown, term_id: null },
+          ],
+        ],
+      },
+    });
+  });
+
   it('resolves Senate pairs in source order and excludes them from dated party tallies', async () => {
     routes.set(
       senateFile,
@@ -704,6 +755,8 @@ describe('auparl_get_division', () => {
       term_id: 'lord/30001',
       party: liberal,
       office_code: null,
+      electorate: null,
+      state: 'Queensland',
     };
     expect(result).toMatchObject({
       found: true,
@@ -721,7 +774,7 @@ describe('auparl_get_division', () => {
         teller_aye_count: 0,
         teller_no_count: 0,
         pair_count: 2,
-        ayes: [{ term_id: 'lord/99888', phid: null, party: null }],
+        ayes: [{ term_id: 'lord/99888', phid: null, party: null, electorate: null, state: null }],
         noes: [senator],
         pairs: [
           [senator, { name: 'Absent One', phid: null, term_id: null, party: null }],
@@ -1094,6 +1147,7 @@ describe('shared live sitting lookup', () => {
   });
 
   it('reuses a cached day within its lifetime and reports a stale snapshot after a failed refresh', async () => {
+    vi.setSystemTime(new Date('2030-12-01T14:00:00Z'));
     routes.set(houseFile, () => new Response(sittingXml(date)));
     routes.set(originalFile, () => new Response(originalXml(date)));
     const request = () => finish(runToolContract(getSittingTool, { house, date }));
@@ -1107,14 +1161,21 @@ describe('shared live sitting lookup', () => {
     expect(stale).toMatchObject({
       found: true,
       outline: initial.outline,
-      notices: ['The source could not refresh this sitting. The result uses the last cached copy.'],
+      notices: [
+        'The source could not refresh this sitting. This result uses the copy fetched on 2030-12-02.',
+      ],
     });
     expect(fetchMock.mock.calls.filter(([input]) => String(input) === houseFile)).toHaveLength(2);
   });
 
-  it.each([404, 403, 200])(
+  it.each([
+    [404, '2031-07-01T14:30:00Z', '2031-07-02'],
+    [403, '2031-07-05T14:30:00Z', '2031-07-06'],
+    [200, '2031-07-09T14:30:00Z', '2031-07-10'],
+  ] as const)(
     'keeps verified venues for unchanged parsed text when the original returns %s',
-    async (status) => {
+    async (status, instant, fetchedOn) => {
+      vi.setSystemTime(new Date(instant));
       routes.set(houseFile, () => new Response(sittingXml(date)));
       routes.set(originalFile, () => new Response(originalXml(date)));
       const request = () =>
@@ -1138,7 +1199,7 @@ describe('shared live sitting lookup', () => {
         outline: initial.outline,
         texts: initial.texts,
         notices: [
-          'The source could not refresh this sitting. The result uses the last cached copy.',
+          `The source could not refresh this sitting. This result uses the copy fetched on ${fetchedOn}.`,
         ],
       });
 
@@ -1169,7 +1230,7 @@ describe('shared live sitting lookup', () => {
     await vi.advanceTimersByTimeAsync(5_000);
     await expect(completed).resolves.toMatchObject({
       day: { house, date, venue_known: true },
-      stale: false,
+      staleFetchedOn: null,
     });
     expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([houseFile, originalFile]);
   });

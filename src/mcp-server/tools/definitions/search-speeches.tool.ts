@@ -1,8 +1,9 @@
 /** Search indexed speeches across federal sittings. */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { HouseSchema } from '../../../services/hansard/types.js';
+import { COVERAGE_START, HouseSchema } from '../../../services/hansard/types.js';
 import { getMembersService } from '../../../services/members/members-service.js';
+import { indexedThrough } from '../../../services/mirror/mirror-page.js';
 import { speechSearchRowSchema } from '../../../services/mirror/mirror-reader.js';
 import { getMirrorService } from '../../../services/mirror/mirror-service.js';
 import { dateRange } from '../sitting-selector.js';
@@ -45,7 +46,7 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
         'Fields searched by query: all (speech text, headings and speaker name) or text (speech body only). Requires query when set to text.',
       ),
     speaker: optionalField(z.string().trim()).describe(
-      'Speaker name, PHID or prefixed OpenAustralia ID.',
+      `Speaker name, PHID or prefixed OpenAustralia ID. Names exclude service known to have ended before ${COVERAGE_START}. On a miss, tries joined name parts, then retries without common titles such as Senator or MP. Use an ID if a fallback would replace a closer historical match.`,
     ),
     venue: optionalField(z.enum(['chamber', 'federation_chamber'])).describe(
       'House venue, excluding days whose venue could not be established.',
@@ -71,6 +72,7 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
       .array(speechSearchRowSchema)
       .describe('Matching speeches with source attribution and historical member data.'),
     ...pageResultFields,
+    indexed_through: indexedThrough,
     attribution: creditSchema,
   }),
   errors: [
@@ -93,7 +95,7 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
       code: JsonRpcErrorCode.ServiceUnavailable,
       thrownBy: 'service',
       retryable: true,
-      when: 'The Hansard mirror is handling other reads or an update holds a SQLite lock.',
+      when: 'Both readers are occupied and the queue is full or its wait expired, or SQLite is locked.',
       recovery: 'Wait briefly, then retry the same search.',
     },
     {
@@ -124,7 +126,7 @@ export const searchSpeechesTool = tool('auparl_search_speeches', {
       reason: 'ambiguous_member',
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
-      when: 'A name matches multiple parliamentarians.',
+      when: 'Several members match within the archive period or a fallback would replace a closer historical match.',
       recovery: 'Select one candidate PHID or prefixed OpenAustralia person ID.',
     },
     {

@@ -118,6 +118,19 @@ describe('parliament mirror tool contracts', () => {
     expect(conjunction.structuredContent).toMatchObject({ rows: [], total: 0, next_offset: null });
   });
 
+  it('serves a burst of searches and member activity through the same two slots', async () => {
+    await archive.mirror.runSync({ mode: 'init' });
+    const results = await Promise.all([
+      ...Array.from({ length: 6 }, () => runToolContract(searchSpeechesTool, { query: 'clean' })),
+      runToolContract(searchDivisionsTool, {}),
+      runToolContract(getMemberTool, { ids: ['A1'] }),
+    ]);
+    for (const result of results) roundTrip(result);
+    expect(results.at(-1)?.structuredContent).toMatchObject({
+      results: [{ id: 'A1', activity: { speech_count: 2, division_count: 1 } }],
+    });
+  });
+
   it('shares SQLite read slots across both tools and recovers after cancellation', async () => {
     await archive.mirror.runSync({ mode: 'init' });
     const cancel = new AbortController();
@@ -136,6 +149,7 @@ describe('parliament mirror tool contracts', () => {
       });
     const first = runToolContract(searchSpeechesTool, {}, { context: { signal: cancel.signal } });
     const second = runToolContract(searchDivisionsTool, {}, { context: { signal: cancel.signal } });
+    const waiting: Promise<ContractResult>[] = [];
     try {
       await Promise.race([
         started,
@@ -143,21 +157,32 @@ describe('parliament mirror tool contracts', () => {
           throw new Error('Search returned without a read process');
         }),
       ]);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      for (let i = 0; i < 7; i++) waiting.push(runToolContract(searchSpeechesTool, {}));
+      const activity = runToolContract(getMemberTool, { ids: ['A1'] });
+      waiting.push(activity);
+      await vi.advanceTimersByTimeAsync(0);
       for (const tool of [searchSpeechesTool, searchDivisionsTool]) {
         const busy = await runToolContract(tool, {});
         assertError(busy, JsonRpcErrorCode.ServiceUnavailable, 'mirror_busy');
         expect(busy.structuredContent).toMatchObject({ error: { data: { retryable: true } } });
       }
-      const member = await runToolContract(getMemberTool, { ids: ['A1'] });
-      roundTrip(member);
-      expect(member.structuredContent).toMatchObject({
-        results: [{ id: 'A1', found: true, activity: null }],
-        notices: [expect.stringContaining('mirror is busy')],
-      });
+      const saturated = await runToolContract(getMemberTool, { ids: ['A1'] });
+      await vi.advanceTimersByTimeAsync(10_000);
+      for (const member of [saturated, await activity]) {
+        roundTrip(member);
+        expect(member.structuredContent).toMatchObject({
+          results: [{ id: 'A1', found: true, activity: null }],
+          notices: [expect.stringContaining('mirror is busy')],
+        });
+      }
+      for (const expired of await Promise.all(waiting.slice(0, 7)))
+        assertError(expired, JsonRpcErrorCode.ServiceUnavailable, 'mirror_busy');
       expect(start).toHaveBeenCalledTimes(2);
     } finally {
+      vi.useRealTimers();
       cancel.abort();
-      await Promise.allSettled([first, second]);
+      await Promise.allSettled([first, second, ...waiting]);
     }
     expect(speechRead.kill).toHaveBeenCalledWith('SIGKILL');
     expect(divisionRead.kill).toHaveBeenCalledWith('SIGKILL');
@@ -806,8 +831,10 @@ describe('parliament mirror tool contracts', () => {
         });
       }
     }
+  });
 
-    // Both heading and bill malformed in one call reports both fields and preserves coverage notices.
+  it('combines syntax notices with coverage and unresolved members', async () => {
+    await archive.mirror.runSync({ mode: 'init' });
     for (const tool of [searchSpeechesTool, searchDivisionsTool] as const) {
       const both = await runToolContract(tool, {
         heading: 'Third*Reading',
@@ -857,9 +884,12 @@ describe('parliament mirror tool contracts', () => {
         expect.stringMatching(/bill.*r7554/iu),
       ]),
     });
+  });
 
-    // Valid zero-hit, valid ParlInfo bill ID, valid words with stray punctuation, and blank omission emit no malformed notice.
-    for (const tool of [searchSpeechesTool, searchDivisionsTool] as const) {
+  it.each([searchSpeechesTool, searchDivisionsTool])(
+    '$name distinguishes valid filters and blank omission from malformed syntax',
+    async (tool) => {
+      await archive.mirror.runSync({ mode: 'init' });
       const validZeroHeading = await runToolContract(tool, { heading: 'UnrelatedHeadingWord' });
       roundTrip(validZeroHeading);
       expect(validZeroHeading.structuredContent).toMatchObject({
@@ -915,8 +945,8 @@ describe('parliament mirror tool contracts', () => {
         (blankInput.structuredContent as { total: number; notices: string[] }).total,
       ).toBeGreaterThan(0);
       expect(blankInput.structuredContent).toMatchObject({ notices: [] });
-    }
-  });
+    },
+  );
 
   it('matches same-person same-house rows tagged under another term within the selected term window', async () => {
     // Configure Ada McKay with a same-day House transition (member/20001 -> member/20002 on 2024-06-04),
@@ -1173,6 +1203,7 @@ describe('parliament mirror tool contracts', () => {
     const speechUnlinked = await runToolContract(searchSpeechesTool, { speaker: 'U1' });
     roundTrip(speechUnlinked);
     expect(speechUnlinked.structuredContent).toMatchObject({
+      indexed_through: { representatives: lateHouse, senate: senateDay },
       rows: [],
       total: 0,
       next_offset: null,
@@ -1218,6 +1249,7 @@ describe('parliament mirror tool contracts', () => {
     });
     roundTrip(divVoteUnlinked);
     expect(divVoteUnlinked.structuredContent).toMatchObject({
+      indexed_through: { representatives: lateHouse, senate: senateDay },
       rows: [],
       total: 0,
       next_offset: null,
@@ -1465,7 +1497,7 @@ describe('parliament mirror tool contracts', () => {
       rows: [],
       next_offset: null,
       notices: [
-        'No divisions matched these filters. Widen the date range; see auparl_list_reference topic coverage for indexed sittings. Drop vote or add another side (aye, no, paired). Use fewer or broader words in heading or bill. Drop one filter at a time (house, member).',
+        'No divisions matched these filters. Widen the date range; see auparl_list_reference topic coverage for indexed sittings. Drop vote or add another side (aye, no, paired). Use fewer or broader words in heading or bill. Try dropping house.',
       ],
     });
     for (const echoed of ['UnmatchedDivHeading', 'UnmatchedDivBill']) {

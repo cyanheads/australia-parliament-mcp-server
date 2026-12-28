@@ -59,6 +59,8 @@ export const hansardCredit =
   'Parliament of Australia Hansard, converted from XML published by the OpenAustralia Foundation. Parliament of Australia cites CC BY-NC-ND 4.0 and OpenAustralia cites CC BY-NC-ND 3.0 for parliamentary material. OpenAustralia member lists are CC BY-SA 2.5. Excerpts are identified where cut.';
 export const memberCredit =
   'Parliamentary Handbook, Parliament of Australia (CC BY-NC-ND 4.0). OpenAustralia Foundation member lists (CC BY-SA 2.5).';
+/** The postcode crosswalk is published separately from the membership files. */
+export const postcodeCredit = `${memberCredit} Postcode mapping via OpenAustralia, Australian Electoral Commission © Commonwealth of Australia 2017 (CC BY 4.0).`;
 export const creditSchema = z
   .string()
   .describe('Source attribution, applicable licenses, and any format conversion.');

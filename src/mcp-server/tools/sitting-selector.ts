@@ -60,7 +60,7 @@ export async function readSitting(key: { house: House; date: string }, signal: A
       day: null,
       before: null,
       after: null,
-      stale: false,
+      staleFetchedOn: null,
       notices: [hansardCoverageNotice],
     };
   const stored = await getMirrorService()?.lookup(key);
@@ -74,9 +74,9 @@ export async function readSitting(key: { house: House; date: string }, signal: A
         : 'The archive has no sitting in this house on that date. Use the adjacent sitting dates or auparl_list_reference.',
     );
   }
-  if (result.stale)
+  if (result.staleFetchedOn)
     notices.push(
-      'The source could not refresh this sitting. The result uses the last cached copy.',
+      `The source could not refresh this sitting. This result uses the copy fetched on ${result.staleFetchedOn}.`,
     );
   return { ...result, notices };
 }

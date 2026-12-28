@@ -1,25 +1,22 @@
 /** @fileoverview Daily Handbook and OpenAustralia cache shared by serving and sync. */
 import { Buffer } from 'node:buffer';
-import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
-import { logger, requestContextService } from '@cyanheads/mcp-ts-core/utils';
+import { join } from 'node:path';
+import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { z } from 'zod';
 import { readSource } from '../source-http.js';
+import { DailySnapshot } from './daily-snapshot.js';
 import { endpointServiceSchema, handbookEntities, normalizeHandbook } from './handbook.js';
 import { MemberSnapshot } from './member-snapshot.js';
 import { type MemberData, memberDataSchema, memberNormalizationRevision } from './member-types.js';
 import { parseOpenAustralia } from './open-australia.js';
+import { postcodeCache } from './postcodes.js';
 
 const handbook = 'https://handbookapi.aph.gov.au/api/';
 const oa = 'https://data.openaustralia.org.au/members/';
 const crosswalk =
   'https://raw.githubusercontent.com/openaustralia/openaustralia-parser/master/data/people.csv';
 
-const refreshTimeoutMs = 120_000;
-const failedRefreshBackoffMs = 60_000;
 // Observed individuals data is about 7 MB and 1,900 rows. Allow growth across all seven collections.
 const collectionLimits = { pages: 128, bytes: 64 * 1024 * 1024, rows: 50_000 };
 const collectionEnvelope = z.object({
@@ -35,15 +32,6 @@ function collectionLimit(): never {
     reason: 'upstream_format',
     retryable: false,
   });
-}
-
-function refreshDay(now: Date): string {
-  // Start the refresh day at 03:00 UTC, after the observed Handbook refresh.
-  return new Date(now.getTime() - 3 * 60 * 60 * 1_000).toISOString().slice(0, 10);
-}
-
-function isFresh(data: MemberData, day: string): boolean {
-  return data.normalization_revision === memberNormalizationRevision && data.refresh_day >= day;
 }
 
 async function body(url: string, signal: AbortSignal): Promise<string> {
@@ -150,14 +138,10 @@ async function loadSources(day: string, signal: AbortSignal): Promise<MemberData
   });
 }
 
-type Cached = { data: MemberData; snapshot: MemberSnapshot; retryAfterMs?: number };
-type Refresh = { controller: AbortController; promise: Promise<MemberSnapshot>; callers: number };
-
-/** A process-local snapshot loader backed by an atomically replaced cache file. */
+/** Postcode reads have their own cache so neither source can displace the other. */
 export class MembersService {
-  readonly #path: string;
-  #cached: Cached | undefined;
-  #refresh: Refresh | undefined;
+  readonly #members: DailySnapshot<MemberData, MemberSnapshot>;
+  readonly postcodes: ReturnType<typeof postcodeCache>;
 
   constructor(
     cachePath = join(
@@ -166,153 +150,21 @@ export class MembersService {
       'members.json',
     ),
   ) {
-    this.#path = cachePath;
-  }
-
-  async #readCache(signal: AbortSignal): Promise<void> {
-    try {
-      const data = memberDataSchema.parse(
-        JSON.parse(await readFile(this.#path, { encoding: 'utf8', signal })),
-      );
-      if (!this.#cached || data.fetched_at > this.#cached.data.fetched_at) {
-        this.#cached = { data, snapshot: new MemberSnapshot(data) };
-      }
-    } catch (error) {
-      signal.throwIfAborted();
-      if (
-        !(
-          error instanceof SyntaxError ||
-          error instanceof z.ZodError ||
-          (error instanceof Error &&
-            'code' in error &&
-            (error.code === 'ENOENT' || error.code === 'EACCES'))
-        )
-      )
-        throw error;
-    }
-  }
-
-  async #replaceCache(data: MemberData, signal: AbortSignal): Promise<void> {
-    await mkdir(dirname(this.#path), { recursive: true });
-    const temporary = `${this.#path}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, JSON.stringify(data), { encoding: 'utf8', flag: 'wx', signal });
-      signal.throwIfAborted();
-      await rename(temporary, this.#path);
-    } catch (error) {
-      try {
-        await unlink(temporary);
-      } catch (cleanup) {
-        if (!(cleanup instanceof Error && 'code' in cleanup && cleanup.code === 'ENOENT')) {
-          throw new AggregateError([error, cleanup], 'Member cache replacement and cleanup failed');
-        }
-      }
-      throw error;
-    }
-  }
-
-  async #load(day: string, controller: AbortController): Promise<MemberSnapshot> {
-    const startedAt = performance.now();
-    const deadline = new AbortController();
-    const deadlineError = serviceUnavailable('The member source refresh exceeded its deadline.', {
-      reason: 'upstream_unavailable',
-      retryable: true,
+    this.#members = new DailySnapshot({
+      name: 'members',
+      path: cachePath,
+      timeoutMs: 120_000,
+      schema: memberDataSchema,
+      current: (data) => data.normalization_revision === memberNormalizationRevision,
+      load: loadSources,
+      project: (data, notices) => new MemberSnapshot(data, notices),
     });
-    const timer = setTimeout(() => deadline.abort(deadlineError), refreshTimeoutMs);
-    const signal = AbortSignal.any([controller.signal, deadline.signal]);
-    try {
-      await this.#readCache(signal);
-      signal.throwIfAborted();
-      if (this.#cached && isFresh(this.#cached.data, day)) return this.#cached.snapshot;
-      let data: MemberData;
-      let snapshot: MemberSnapshot;
-      try {
-        data = await loadSources(day, signal);
-        snapshot = new MemberSnapshot(data);
-        // Synchronous parsing can finish before the overdue timer callback runs.
-        if (performance.now() - startedAt >= refreshTimeoutMs) deadline.abort(deadlineError);
-        signal.throwIfAborted();
-      } catch (error) {
-        signal.throwIfAborted();
-        if (error instanceof McpError) throw error;
-        throw serviceUnavailable(
-          'A parliamentary member source returned data in an unexpected format.',
-          { reason: 'upstream_format', retryable: false },
-          { cause: error },
-        );
-      }
-      try {
-        await this.#replaceCache(data, signal);
-      } catch (error) {
-        signal.throwIfAborted();
-        if (!(error instanceof Error && 'code' in error)) throw error;
-        snapshot = new MemberSnapshot(data, [
-          'The member snapshot was refreshed but could not be written to the cache directory.',
-        ]);
-      }
-      this.#cached = { data, snapshot };
-      return snapshot;
-    } catch (error) {
-      controller.signal.throwIfAborted();
-      controller.abort(error);
-      logger.error(
-        'Member source refresh failed.',
-        error instanceof Error ? error : new Error(String(error)),
-        requestContextService.createRequestContext({ operation: 'members-refresh' }),
-      );
-      if (error instanceof McpError && this.#cached) {
-        const { data } = this.#cached;
-        const snapshot = new MemberSnapshot(data, [
-          'Member sources could not be refreshed. The last verified snapshot is in use.',
-        ]);
-        this.#cached = {
-          data,
-          snapshot,
-          retryAfterMs: performance.now() + failedRefreshBackoffMs,
-        };
-        return snapshot;
-      }
-      throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+    this.postcodes = postcodeCache(`${cachePath}.postcodes.json`);
   }
 
-  /** Reuse the day's snapshot and coalesce refreshes without coupling caller cancellation. */
-  async snapshot(signal: AbortSignal): Promise<MemberSnapshot> {
-    signal.throwIfAborted();
-    const day = refreshDay(new Date());
-    const cached = this.#cached;
-    if (cached && isFresh(cached.data, day)) return cached.snapshot;
-    if (cached?.retryAfterMs !== undefined && performance.now() < cached.retryAfterMs)
-      return cached.snapshot;
-    if (!this.#refresh || this.#refresh.controller.signal.aborted) {
-      const controller = new AbortController();
-      const refresh: Refresh = {
-        controller,
-        callers: 0,
-        promise: this.#load(day, controller).finally(() => {
-          if (this.#refresh === refresh) this.#refresh = undefined;
-        }),
-      };
-      this.#refresh = refresh;
-    }
-    const refresh = this.#refresh;
-    refresh.callers++;
-    let abort: () => void = () => {};
-    try {
-      return await Promise.race([
-        refresh.promise,
-        new Promise<never>((_, reject) => {
-          abort = () => reject(signal.reason);
-          signal.addEventListener('abort', abort, { once: true });
-        }),
-      ]);
-    } finally {
-      signal.removeEventListener('abort', abort);
-      refresh.callers--;
-      if (refresh.callers === 0 && signal.aborted) refresh.controller.abort(signal.reason);
-    }
+  /** Resolve a consistent member snapshot without loading any postcode data. */
+  snapshot(signal: AbortSignal) {
+    return this.#members.snapshot(signal);
   }
 }
 

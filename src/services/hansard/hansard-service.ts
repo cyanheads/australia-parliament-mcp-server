@@ -1,5 +1,6 @@
 /** Fetches archive files and serves cached live sitting lookups. */
 import { McpError, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { canberraDate } from '../canberra-date.js';
 import { readSource } from '../source-http.js';
 import { parseSitting } from './parse-sitting.js';
 import {
@@ -15,19 +16,13 @@ import { sourceFormat } from './xml.js';
 type ArchiveSource = 'parsed' | 'original';
 export type ListedSitting = { date: string; modified: string };
 type Nearest = { before: string | null; after: string | null };
-export type SittingLookup = Nearest & { day: SittingDay | null; stale: boolean };
+export type SittingLookup = Nearest & { day: SittingDay | null; staleFetchedOn: string | null };
 type CacheEntry<T> = { expiresAtMs: number; value: T };
 type Flight<T> = { promise: Promise<T>; controller: AbortController; callers: number };
 
 const hourMs = 3_600_000;
 const dayMs = 24 * hourMs;
-const canberraDate = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'Australia/Canberra',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-});
-const cachedDays = new Map<string, CacheEntry<SittingDay>>();
+const cachedDays = new Map<string, CacheEntry<SittingDay> & { fetchedOn: string }>();
 const dayFlights = new Map<string, Flight<SittingLookup>>();
 const listings = new Map<House, CacheEntry<ListedSitting[]>>();
 const listingFlights = new Map<House, Flight<ListedSitting[]>>();
@@ -120,14 +115,15 @@ export async function lookupSitting(
   indexed?: SittingDay | null,
 ): Promise<SittingLookup> {
   signal.throwIfAborted();
-  const found = (day: SittingDay, stale = false): SittingLookup => ({
+  const found = (day: SittingDay, staleFetchedOn: string | null = null): SittingLookup => ({
     day,
     before: null,
     after: null,
-    stale,
+    staleFetchedOn,
   });
   if (indexed) return found(indexed);
-  if (key.date < COVERAGE_START) return { day: null, before: null, after: null, stale: false };
+  if (key.date < COVERAGE_START)
+    return { day: null, before: null, after: null, staleFetchedOn: null };
 
   const id = `${key.house}/${key.date}`;
   const cached = cachedDays.get(id);
@@ -144,13 +140,14 @@ export async function lookupSitting(
           );
         }
         cachedDays.delete(id);
-        return { day: null, stale: false, ...nearestSittings(listing, key.date) };
+        return { day: null, staleFetchedOn: null, ...nearestSittings(listing, key.date) };
       }
       if (parsed.status !== 200)
         throw serviceUnavailable('The Hansard archive returned no sitting document.', {
           reason: 'upstream_unavailable',
         });
 
+      const fetchedOn = canberraDate.format(Date.now());
       let day = parseSitting(key, parsed.text);
       if (key.house === 'representatives') {
         try {
@@ -165,13 +162,13 @@ export async function lookupSitting(
           cached?.value.venue_known &&
           matchesParsedSitting(day, cached.value)
         )
-          return found(cached.value, true);
+          return found(cached.value, cached.fetchedOn);
       }
-      const ageMs = Date.parse(canberraDate.format(new Date())) - Date.parse(key.date);
+      const ageMs = Date.parse(fetchedOn) - Date.parse(key.date);
       const expiresAtMs = Date.now() + (ageMs <= 30 * dayMs ? hourMs : dayMs);
       // Retain at most 32 validated snapshots, including expired entries for error recovery.
       cachedDays.delete(id);
-      cachedDays.set(id, { expiresAtMs, value: day });
+      cachedDays.set(id, { expiresAtMs, value: day, fetchedOn });
       if (cachedDays.size > 32) {
         const oldest = cachedDays.keys().next().value;
         if (oldest) cachedDays.delete(oldest);
@@ -179,7 +176,7 @@ export async function lookupSitting(
       return found(day);
     } catch (error) {
       sharedSignal.throwIfAborted();
-      if (cached && error instanceof McpError) return found(cached.value, true);
+      if (cached && error instanceof McpError) return found(cached.value, cached.fetchedOn);
       throw error;
     }
   });

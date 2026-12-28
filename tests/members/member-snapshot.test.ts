@@ -185,7 +185,11 @@ describe('member snapshot', () => {
     routes.set(`${handbookUrl}individuals`, () => new Response(null, { status: 404 }));
     const fallback = await new MembersService(cache).snapshot(request());
     expect(fallback.history('B2')).toMatchObject({ name: 'Ben McKay', handbook_available: true });
-    expect(fallback.notices).toEqual([expect.stringContaining('last verified snapshot')]);
+    expect(fallback.notices).toEqual([
+      expect.stringContaining(
+        'Member sources could not be refreshed. This result uses the copy fetched on',
+      ),
+    ]);
     expect(JSON.parse(await readFile(cache, 'utf8'))).toMatchObject({
       refresh_day: '2000-01-01',
       fetched_at: disk.fetched_at,
@@ -196,15 +200,17 @@ describe('member snapshot', () => {
     const monotonic = vi.spyOn(performance, 'now').mockReturnValue(10);
     const fetch = stubFetch();
     const service = new MembersService(cache);
-    vi.setSystemTime(new Date('2026-12-01T04:00:00Z'));
+    vi.setSystemTime(new Date('2026-12-01T14:00:00Z'));
     const fresh = await service.snapshot(request());
     expect(fresh.history('B2')?.name).toBe('Ben McKay');
     const individuals = routes.get(`${handbookUrl}individuals`);
     if (!individuals) throw new Error('Missing fixture route for individuals');
-    vi.setSystemTime(new Date('2026-12-02T04:00:00Z'));
+    vi.setSystemTime(new Date('2026-12-03T04:00:00Z'));
     routes.set(`${handbookUrl}individuals`, () => new Response(null, { status: 404 }));
     const stale = await service.snapshot(request());
-    expect(stale.notices).toEqual([expect.stringContaining('last verified snapshot')]);
+    expect(stale.notices).toEqual([
+      'Member sources could not be refreshed. This result uses the copy fetched on 2026-12-02.',
+    ]);
     expect(stale.fetched_at).toBe(fresh.fetched_at);
     fetch.mockClear();
     await expect(service.snapshot(request())).resolves.toBe(stale);
@@ -213,11 +219,11 @@ describe('member snapshot', () => {
       name: 'AbortError',
     });
     routes.set(`${handbookUrl}individuals`, individuals);
-    vi.setSystemTime(new Date('2026-12-02T04:01:00Z'));
+    vi.setSystemTime(new Date('2026-12-03T04:01:00Z'));
     monotonic.mockReturnValue(60_010);
     const recovered = await service.snapshot(request());
     expect(recovered.notices).toEqual([]);
-    expect(recovered.fetched_at).toBe('2026-12-02T04:01:00.000Z');
+    expect(recovered.fetched_at).toBe('2026-12-03T04:01:00.000Z');
     expect(recovered.history('B2')?.name).toBe('Ben McKay');
   });
 
@@ -238,7 +244,9 @@ describe('member snapshot', () => {
     routes.set(url, () => new Response(null, { status: 404 }));
     const service = new MembersService(cache);
     const stale = await service.snapshot(request());
-    expect(stale.notices).toEqual([expect.stringContaining('last verified snapshot')]);
+    expect(stale.notices).toEqual([
+      'Member sources could not be refreshed. This result uses the copy fetched on 2026-12-02.',
+    ]);
     expect(stale.history('B2')?.name).toBe('Legacy Ben');
     fetch.mockClear();
     expect(await service.snapshot(request())).toBe(stale);
@@ -386,7 +394,9 @@ describe('member snapshot', () => {
     const stale = await stalePending;
 
     expect(staleAttempts).toBe(3);
-    expect(stale.notices).toEqual([expect.stringContaining('last verified snapshot')]);
+    expect(stale.notices).toEqual([
+      'Member sources could not be refreshed. This result uses the copy fetched on 2026-12-01.',
+    ]);
     expect(errorLog).toHaveBeenCalledOnce();
     expect(errorLog.mock.calls[0]?.[1]).toMatchObject({
       data: { reason: 'upstream_unavailable', retryable: true },
@@ -878,6 +888,159 @@ describe('member snapshot', () => {
       members,
     });
   }
+
+  it('gives exact IDs and complete literal words precedence and retains undated associations', () => {
+    const role = {
+      role: 'Minister',
+      portfolio: 'Youth',
+      preposition: 'for',
+      from: '2022-01-01',
+      until: null,
+      ministry_id: null,
+      ministry_from: '2022-01-01',
+      ministry_until: '2023-05-01',
+      ministry: 'First',
+    };
+    const ministries = [
+      role,
+      { ...role, ministry: 'Second', ministry_from: '2023-05-01', ministry_until: null },
+    ];
+    const snapshot = createSnapshot([
+      createMember({ name: 'Dr Helen Haines', phid: 'H1', ministries }),
+      createMember({ name: 'Janine Haines', phid: 'DR' }),
+    ]);
+    expect(snapshot.resolveMember('dr')?.phid).toBe('DR');
+    expect(snapshot.search({ name: 'Dr' })).toMatchObject([{ phid: 'H1' }]);
+    expect(snapshot.search({ name: 'Haines Dr' })).toMatchObject([{ phid: 'H1' }]);
+    expect(snapshot.search({ name: 'Hai' })).toEqual([]);
+    expect(snapshot.search({ name: 'Mr MP' })).toEqual([]);
+    expect(snapshot.search({ office: 'Minister for Youth' })).toMatchObject([{ ministries }]);
+    expect(snapshot.history('H1')?.ministries).toEqual(ministries);
+  });
+
+  it('tries joined name components and courtesy titles only after literal words miss', () => {
+    const snapshot = createSnapshot([
+      createMember({ name: 'Julie-Ann Di Natale', preferred_name: 'Jo May', phid: 'J1' }),
+      createMember({ name: 'Kate Dinatale', phid: 'K2' }),
+      createMember({ name: 'Clare O’Neil', phid: 'C3' }),
+      createMember({ name: "Lloyd O'Neil", phid: 'L4' }),
+      createMember({ name: 'Sarah Hanson-Young', phid: 'S5' }),
+    ]);
+    for (const title of [
+      'Senator',
+      'Mr',
+      'Mrs',
+      'Ms',
+      'Miss',
+      'Dr',
+      'Prof',
+      'Professor',
+      'Rev',
+      'Reverend',
+      'Sir',
+      'Dame',
+      'the',
+      'Rt',
+      'Right',
+      'Hon',
+      'Honourable',
+      'MP',
+      'MHR',
+    ]) {
+      expect(snapshot.search({ name: `${title}. Sarah` }), title).toMatchObject([{ phid: 'S5' }]);
+    }
+    expect(snapshot.search({ name: 'DiNatale' })).toMatchObject([{ phid: 'K2' }]);
+    expect(snapshot.search({ name: 'Mr DiNatale' })).toMatchObject([{ phid: 'K2' }]);
+    expect(snapshot.search({ name: 'Senator JoMay JulieAnn DiNatale MP' })).toMatchObject([
+      { phid: 'J1' },
+    ]);
+    expect(snapshot.resolveMember('The Rt Hon. HansonYoung MP')?.phid).toBe('S5');
+    expect(snapshot.search({ name: 'ONeil' })).toMatchObject([{ phid: 'C3' }, { phid: 'L4' }]);
+    for (const name of [
+      'ClareONeil',
+      'NeilClare',
+      'SarahHanson',
+      'Minister Sarah',
+      'Dr MHR',
+      'Dr Sara',
+    ]) {
+      expect(snapshot.search({ name }), name).toEqual([]);
+    }
+  });
+
+  it('scopes both archive name passes by known end dates, keeping IDs and uncertain service', () => {
+    const snapshot = createSnapshot([
+      createMember({
+        name: 'Dr Barry Jones',
+        phid: 'B1',
+        until: '1998-08-31',
+        person_id: 'person/10347',
+      }),
+      createMember({ name: 'Ewen Jones', phid: 'E2', until: '2006-02-07' }),
+      createMember({ name: 'Stephen Jones', phid: 'S3' }),
+      createMember({ name: 'Lionel Bowen', phid: 'L4', until: '2006-02-06' }),
+      createMember({ name: 'Chris Bowen', phid: 'C5', sitting_now: true }),
+    ]);
+    expect(snapshot.search({ name: 'Bowen' })).toHaveLength(2);
+    expect(snapshot.search({ name: 'Dr Jones' })).toMatchObject([{ phid: 'B1' }]);
+    expect(snapshot.resolveMember('B1')?.name).toBe('Dr Barry Jones');
+    expect(snapshot.resolveMember('person/10347')?.phid).toBe('B1');
+    expect(snapshot.resolveMember('Bowen')?.phid).toBe('C5');
+    expect(snapshot.resolveMember('Mr Lionel Bowen')).toBeNull();
+    expect(snapshot.resolveMember('Nobody')).toBeUndefined();
+    expect(() => snapshot.resolveMember('Dr Jones')).toThrow(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          reason: 'ambiguous_member',
+          candidates: [
+            expect.objectContaining({ phid: 'E2' }),
+            expect.objectContaining({ phid: 'S3' }),
+          ],
+        }),
+      }),
+    );
+  });
+
+  it('selects each appointment’s covering associations, preserving overlaps and conservative gap fallbacks', () => {
+    const role = {
+      role: 'Minister',
+      preposition: 'for',
+      portfolio: 'Youth',
+      from: '2010',
+      until: null,
+      ministry_id: null,
+      ministry_from: '2012',
+      ministry_until: '2015-05',
+      ministry: 'First',
+    };
+    const second = {
+      ...role,
+      ministry_from: '2015-05-01',
+      ministry_until: '2018',
+      ministry: 'Second',
+    };
+    const third = { ...role, ministry_from: '2019-02', ministry_until: null, ministry: 'Third' };
+    const separate = { ...role, preposition: 'of' };
+    const snapshot = createSnapshot([
+      createMember({
+        name: 'Alex Smith',
+        ministries: [second, third, role, separate],
+        shadow_ministries: [third, role],
+      }),
+    ]);
+    const select = (office_date: string) => snapshot.search({ office: 'Youth', office_date })[0];
+    expect(select('2015-05-01')).toMatchObject({
+      ministries: [second, role, separate],
+      shadow_ministries: [role],
+    });
+    expect(select('2015-05-02')).toMatchObject({
+      ministries: [second, separate],
+      shadow_ministries: [role],
+    });
+    expect(select('2019-02-27')?.ministries).toEqual([second, separate]);
+    expect(select('2019-02-28')?.ministries).toEqual([third, separate]);
+    expect(select('2011-06-01')?.ministries).toEqual([role, separate]);
+  });
 
   it('characterizes pre-change ASCII folding, connector-free office matching, and undated party filtering', () => {
     expect(fold("Australia's Voice")).toBe("australia's voice");
@@ -1851,6 +2014,25 @@ describe('member snapshot', () => {
     });
     expect(lib2023.map((r) => r.phid)).toEqual(['MT4', 'A1']);
     expect(lib2023.find((r) => r.phid === 'MT4')?.party).toBe('Independent');
+    expect(snapshot.search({ name: 'Ryan', service_date: '2025-05-03' })[0]?.on_date?.from).toBe(
+      '2025-05-03',
+    );
+    expect(
+      snapshot.search({ name: 'Ryan', service_date: '2025-05-03', parliament: 47 })[0]?.on_date
+        ?.from,
+    ).toBe('2022-05-21');
+    expect(
+      snapshot.search({ name: 'Broadbent', service_date: '2023-11-14' })[0]?.on_date?.party,
+    ).toBe('Independent');
+    expect(
+      snapshot.search({ name: 'Bleyer', service_date: '2026-08-21' })[0]?.on_date,
+    ).toMatchObject({ party: null, abbreviation: null });
+    expect(snapshot.search({ name: 'Cara', service_date: '2020-06-01' })[0]?.on_date).toMatchObject(
+      { party: 'Liberal Party of Australia', abbreviation: 'LIB' },
+    );
+    expect(snapshot.search({ name: 'Cara', service_date: '2021-06-01' })[0]?.on_date).toMatchObject(
+      { party: null, abbreviation: null },
+    );
 
     // Same-day party change: later-starting affiliation wins on 2023-11-14.
     expect(
